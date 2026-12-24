@@ -5,7 +5,9 @@ namespace App\Providers;
 use App\Services\MoodleService;
 use App\Services\MoodleServiceFactory;
 use App\Support\SisTenant;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -33,6 +35,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        // Everyone can appear to share one address behind the host's proxy or a school network, so the
+        // tight limit is per username and only a generous one is per address.
+        RateLimiter::for('login', function (Request $request) {
+            $username = strtolower(trim((string) $request->input('username')));
+
+            return [
+                Limit::perMinute(10)->by('login:'.$request->attributes->get('sis_tenant').':'.$username.':'.$request->ip()),
+                Limit::perMinute(120)->by('login:'.$request->ip()),
+            ];
+        });
     }
 }
