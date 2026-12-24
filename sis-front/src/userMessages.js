@@ -11,15 +11,6 @@ export const MSG = {
 
   GENERIC_RETRY: 'Something went wrong. Please try again.',
 
-  LOAD_DASHBOARD: "We couldn't load dashboard information. Please try again.",
-  LOAD_DASHBOARD_REFRESH: "Couldn't refresh dashboard data. Please try again.",
-  REFRESH_STUDENTS_SUCCESS: 'Student list updated.',
-  LOAD_STUDENTS_REFRESH: "Couldn't refresh the student list. Please try again.",
-
-  CONNECTION_CHECKING: 'Checking connection…',
-  CONNECTION_OK: 'Connected.',
-  CONNECTION_UNAVAILABLE: 'Unable to connect right now. Please try again later.',
-
   LOAD_CATEGORIES: "We couldn't load grade levels right now. Please try again.",
   LOAD_COURSES_GRADE: "We couldn't load courses for this grade level. Please try again.",
   LOAD_COURSES_CATEGORY: "We couldn't load courses for this category. Please try again.",
@@ -28,14 +19,12 @@ export const MSG = {
   LOAD_GRADE_OVERVIEW: "We couldn't load your grade overview right now. Please try again.",
   LOAD_MY_GRADES_PARTIAL:
     "We couldn't load your grades right now. You can still browse categories.",
-  LOAD_STUDENTS: "We couldn't load students right now. Please try again.",
 
-  FETCH_GRADES_SUCCESS: 'Grades fetched successfully.',
-  FETCH_GRADES_FAILED: "We couldn't fetch grades. Please try again.",
+  FETCH_GRADES_FAILED: "We couldn't load these grades. Please try again.",
+  GRADES_INCOMPLETE:
+    'Some grades could not be read from the LMS. Try again in a minute. If they are still missing, the SIS may not be allowed to see them.',
 
   EMPTY_NO_STUDENTS_COURSE: 'No enrolled students found for this course.',
-  EMPTY_NO_STUDENTS_FOUND: 'No students found.',
-  EMPTY_NO_SEARCH_MATCH: 'No students match your search.',
 
   VALIDATION_PICK_GRADE: 'Pick a grade level first.',
   VALIDATION_SELECT_COURSE: 'Select a course to see enrolled students.',
@@ -49,33 +38,9 @@ export function messageForHttpStatus(status) {
   return MSG.GENERIC_RETRY;
 }
 
-export function messageForContext(key) {
-  return MSG[key] ?? MSG.GENERIC_RETRY;
-}
-
-/** Always returns catalog text; API bodies are ignored. */
-export function safeUserMessage(_ignoredApiText, key) {
-  return messageForContext(key);
-}
-
 export function loginMessageForStatus(status) {
   if (status === 401 || status === 422) return MSG.AUTH_SIGN_IN_FAILED;
   if (status >= 500) return MSG.AUTH_UNAVAILABLE;
   if (status >= 400) return MSG.AUTH_SIGN_IN_FAILED;
   return MSG.AUTH_UNAVAILABLE;
-}
-
-export function connectionCheckingMessage(lmsName) {
-  const site = lmsName?.trim() || 'your learning site';
-  return `Checking connection to ${site}…`;
-}
-
-export function connectionOkMessage(lmsName) {
-  const site = lmsName?.trim() || 'your learning site';
-  return `Connection to ${site} is up.`;
-}
-
-export function connectionUnavailableMessage(lmsName) {
-  const site = lmsName?.trim() || 'your learning site';
-  return `Connection to ${site} is unavailable right now. Please try again later.`;
 }
