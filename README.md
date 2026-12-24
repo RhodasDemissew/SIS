@@ -4,7 +4,9 @@ A web app that brings student records and Moodle grades into one place, with one
 
 **React · Tailwind CSS · Laravel 12 · PHP 8.2 · Moodle web services**
 
-Built for Dr. Nega Education Center, which runs its courses on Moodle.
+Built for Dr. Nega Education Center, which runs its courses on Moodle. In October 2026 it covered 137 courses and 674 enrolled students.
+
+![Administrator dashboard with totals for courses and students, and students per grade level](docs/images/dashboard.png)
 
 ## The problem
 
