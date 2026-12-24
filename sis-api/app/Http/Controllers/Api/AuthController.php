@@ -41,7 +41,10 @@ class AuthController extends Controller
         }
 
         // Look up Moodle user by username so we can confirm userid and read profile fields.
-        $moodleUsers = $this->moodle->getUsersByField('username', [$username]) ?? [];
+        $moodleUsers = $this->moodle->getUsersByField('username', [$username]);
+        if ($moodleUsers === null) {
+            return $this->moodleUnavailable();
+        }
         if (empty($moodleUsers) || ! is_array($moodleUsers[0] ?? null)) {
             $messages = ['username' => ['No Moodle user found for this username on the selected LMS site.']];
             if (config('app.debug')) {
@@ -63,6 +66,9 @@ class AuthController extends Controller
         // Some Moodle versions return only {token, privatetoken}. Token presence means credentials are valid.
         if ($auth === null || ! isset($auth['token'])) {
             $moodleErr = $this->moodle->lastAuthError();
+            if (in_array($moodleErr['errorcode'] ?? '', ['connection', 'invalid_response'], true) || ($moodleErr['http_status'] ?? 0) >= 500) {
+                return $this->moodleUnavailable();
+            }
             $hint = 'The provided credentials are incorrect.';
             if (is_array($moodleErr)) {
                 $code = (string) ($moodleErr['errorcode'] ?? '');
@@ -94,22 +100,12 @@ class AuthController extends Controller
         $fullname = trim((string) (($moodleProfile['fullname'] ?? '') ?: (($moodleProfile['firstname'] ?? '').' '.($moodleProfile['lastname'] ?? ''))));
         $email = (string) ($moodleProfile['email'] ?? '');
         $name = $fullname !== '' ? $fullname : ($email !== '' ? $email : $username);
-        $adminUsernames = array_values(array_filter(array_map('trim', explode(',', (string) env('SIS_ADMIN_USERNAMES', '')))));
-        $adminEmails = array_values(array_filter(array_map('trim', explode(',', (string) env('SIS_ADMIN_EMAILS', '')))));
-        $adminMoodleRoleShortnames = array_values(array_filter(array_map(
-            fn ($v) => strtolower(trim((string) $v)),
-            explode(',', (string) env('SIS_ADMIN_MOODLE_ROLE_SHORTNAMES', 'manager,admin,editingteacher,teacher'))
-        )));
-        $adminUsernamesLc = array_map('strtolower', $adminUsernames);
-        $adminEmailsLc = array_map('strtolower', $adminEmails);
+        $accountEmail = $email !== '' ? $email : ($username.'@lms.local');
+        $user = User::findForMoodleLogin($tenant, $moodleUserId);
+        $existingRoles = $user->exists ? $user->roleList() : [];
 
-        $existingUser = User::where('moodle_user_id', $moodleUserId)
-            ->orWhere('email', $email !== '' ? $email : ($username.'@lms.local'))
-            ->first();
-        $existingRoles = $existingUser?->roleList() ?? [];
-
-        $isAdminByConfig = in_array(strtolower($username), $adminUsernamesLc, true) ||
-            ($email !== '' && in_array(strtolower($email), $adminEmailsLc, true)) ||
+        $isAdminByConfig = self::isListed($username, $tenant, config('sis.admin_usernames')) ||
+            self::isListed($email, $tenant, config('sis.admin_emails')) ||
             in_array('admin', $existingRoles, true);
 
         // Moodle site administrators are not course roles; detect via the user's login token.
@@ -130,7 +126,7 @@ class AuthController extends Controller
         }
 
         $isAdmin = $isAdminByConfig || $isMoodleSiteAdmin ||
-            count(array_intersect($adminMoodleRoleShortnames, is_array($moodleRoleShortnames) ? $moodleRoleShortnames : [])) > 0;
+            count(array_intersect(config('sis.admin_moodle_role_shortnames'), is_array($moodleRoleShortnames) ? $moodleRoleShortnames : [])) > 0;
 
         // Create or update a local SIS user record. Password is random; Moodle is source of truth for auth.
         // Admins also keep student so they can switch roles when enrolled in courses.
@@ -145,15 +141,14 @@ class AuthController extends Controller
         }
         usort($finalRoles, fn ($a, $b) => ($a === 'admin' ? 0 : 1) <=> ($b === 'admin' ? 0 : 1));
 
-        $user = User::updateOrCreate(
-            ['email' => $email !== '' ? $email : ($username.'@lms.local')],
-            [
-                'name' => $name,
-                'password' => Str::random(40),
-                'moodle_user_id' => $moodleUserId,
-                'roles' => $finalRoles,
-            ]
-        );
+        $user->fill([
+            'tenant' => $tenant,
+            'moodle_user_id' => $moodleUserId,
+            'email' => $accountEmail,
+            'name' => $name,
+            'password' => Str::random(40),
+            'roles' => $finalRoles,
+        ])->save();
 
         $apiToken = ApiToken::createTokenFor($user, $tenant);
 
@@ -172,6 +167,23 @@ class AuthController extends Controller
                 'roles' => $user->roleList(),
             ],
         ]);
+    }
+
+    /**
+     * Entries may name one LMS ("ecamel:someone") or apply to all of them ("someone").
+     *
+     * @param  array<int, string>  $list
+     */
+    private static function isListed(string $value, string $tenant, array $list): bool
+    {
+        $value = strtolower($value);
+
+        return $value !== '' && (in_array($value, $list, true) || in_array("{$tenant}:{$value}", $list, true));
+    }
+
+    private function moodleUnavailable(): JsonResponse
+    {
+        return response()->json(['message' => 'The LMS is not answering right now. Please try again in a few minutes.'], 503);
     }
 
     /**
