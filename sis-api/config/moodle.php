@@ -9,6 +9,24 @@ return [
 
     'default_tenant' => strtolower(trim((string) env('SIS_DEFAULT_TENANT', 'ecamel'))),
 
+    // Moodle's database refuses connections when the SIS asks for too much at once. Raise with care.
+    'max_concurrency' => (int) env('MOODLE_MAX_CONCURRENCY', 4),
+    'max_attempts' => (int) env('MOODLE_MAX_ATTEMPTS', 4),
+    'retry_delay_ms' => (int) env('MOODLE_RETRY_DELAY_MS', 750),
+
+    // Moodle role short names that count as a student.
+    'student_roles' => array_values(array_filter(array_map(
+        fn (string $role) => strtolower(trim($role)),
+        explode(',', (string) env('MOODLE_STUDENT_ROLE_SHORTNAMES', 'student'))
+    ))),
+
+    'sync' => [
+        // Opening the dashboard starts a new sync once the saved numbers are this old.
+        'stale_minutes' => (int) env('MOODLE_SYNC_STALE_MINUTES', 60),
+        'retry_after_minutes' => 5,
+        'timeout_minutes' => 10,
+    ],
+
     'tenants' => [
         'ecamel' => [
             'label' => env('MOODLE_ECAMEL_LABEL', 'DNEC ECAMEL LMS'),
