@@ -2,14 +2,27 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 class MoodleService
 {
-    private const POOL_CHUNK_SIZE = 40;
+    /** Moodle error codes that mean "too busy, try again" rather than "no". */
+    private const TRANSIENT_ERRORS = ['dbconnectionfailed', 'dmlreadexception', 'dmlwriteexception', 'ddlexception'];
+
+    /** A whole course's grade report can take much longer than an ordinary call. */
+    private const BULK_GRADES_TIMEOUT_SECONDS = 60;
+
+    /** Give up after this many groups of calls in a row get no usable answer: Moodle is down, not busy. */
+    private const MAX_DEAD_GROUPS = 5;
 
     /** Smaller enrolment payloads (faster over slow links). */
     private const ENROLLED_USER_FIELDS = 'id,fullname,firstname,lastname,email,username';
+
+    /** Whether Moodle answered the last call() with a permanent refusal, such as a missing permission. */
+    private bool $lastCallRefused = false;
 
     protected string $baseUrl;
 
@@ -30,6 +43,9 @@ class MoodleService
         int $timeoutSeconds = 20,
         int $connectTimeoutSeconds = 8,
         string $loginService = '',
+        protected int $maxConcurrency = 4,
+        protected int $maxAttempts = 4,
+        protected int $retryDelayMs = 750,
     ) {
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->token = $token;
@@ -71,14 +87,21 @@ class MoodleService
 
         $url = $this->baseUrl.'/login/token.php';
 
-        $response = Http::asForm()
-            ->connectTimeout($this->connectTimeoutSeconds)
-            ->timeout($this->timeoutSeconds)
-            ->post($url, [
-            'username' => $username,
-            'password' => $password,
-            'service' => $service,
-        ]);
+        // A connection error must not reach the log: its details can include the password.
+        try {
+            $response = Http::asForm()
+                ->connectTimeout($this->connectTimeoutSeconds)
+                ->timeout($this->timeoutSeconds)
+                ->post($url, [
+                    'username' => $username,
+                    'password' => $password,
+                    'service' => $service,
+                ]);
+        } catch (ConnectionException) {
+            $this->lastAuthError = ['error' => 'No answer from Moodle', 'errorcode' => 'connection'];
+
+            return null;
+        }
 
         if (! $response->successful()) {
             $this->lastAuthError = [
@@ -118,13 +141,17 @@ class MoodleService
         }
 
         $url = $this->baseUrl.'/webservice/rest/server.php';
-        $response = Http::connectTimeout($this->connectTimeoutSeconds)
-            ->timeout($this->timeoutSeconds)
-            ->get($url, [
-                'wstoken' => $userToken,
-                'wsfunction' => 'core_webservice_get_site_info',
-                'moodlewsrestformat' => 'json',
-            ]);
+        try {
+            $response = Http::connectTimeout($this->connectTimeoutSeconds)
+                ->timeout($this->timeoutSeconds)
+                ->get($url, [
+                    'wstoken' => $userToken,
+                    'wsfunction' => 'core_webservice_get_site_info',
+                    'moodlewsrestformat' => 'json',
+                ]);
+        } catch (ConnectionException) {
+            return null;
+        }
 
         if (! $response->successful()) {
             return null;
@@ -144,7 +171,7 @@ class MoodleService
      * @param  array<string, mixed>  $params
      * @return array<mixed>|null
      */
-    protected function call(string $wsfunction, array $params = []): ?array
+    protected function call(string $wsfunction, array $params = [], ?int $timeoutSeconds = null): ?array
     {
         if (! $this->isConfigured()) {
             return null;
@@ -158,20 +185,148 @@ class MoodleService
             'moodlewsrestformat' => 'json',
         ], $params);
 
-        $response = Http::connectTimeout($this->connectTimeoutSeconds)
-            ->timeout($this->timeoutSeconds)
-            ->get($url, $query);
+        $this->lastCallRefused = false;
+        for ($attempt = 1; ; $attempt++) {
+            // A connection error's message contains the service token, so it must not reach the log.
+            try {
+                $response = Http::connectTimeout($this->connectTimeoutSeconds)
+                    ->timeout($timeoutSeconds ?? $this->timeoutSeconds)
+                    ->get($url, $query);
+            } catch (ConnectionException) {
+                $response = null;
+                // Waiting out more than one retry is too long for whoever is waiting for this page.
+                if ($timeoutSeconds !== null || $attempt >= 2) {
+                    return null;
+                }
+            }
 
+            $failure = $this->failureIn($response);
+            if ($failure === null) {
+                return $response->json();
+            }
+            // A long call that ends in a server error was too much for Moodle, so repeating it will not help.
+            $tooBig = $timeoutSeconds !== null && str_starts_with($failure['code'], 'http_');
+            if (! $failure['transient'] || $tooBig || $attempt >= $this->maxAttempts) {
+                $this->lastCallRefused = ! $failure['transient'];
+
+                return null;
+            }
+            $this->waitBeforeRetry($attempt);
+        }
+    }
+
+    /**
+     * What went wrong with an answer, or null when it is usable.
+     *
+     * @return array{code: string, transient: bool}|null
+     */
+    private function failureIn(mixed $response): ?array
+    {
+        if (! $response instanceof Response) {
+            return ['code' => 'connection', 'transient' => true];
+        }
         if (! $response->successful()) {
-            return null;
+            $status = $response->status();
+
+            return ['code' => "http_{$status}", 'transient' => $status >= 500 || in_array($status, [408, 429], true)];
         }
 
         $body = $response->json();
+        if (! is_array($body)) {
+            return ['code' => 'invalid_response', 'transient' => true];
+        }
         if (isset($body['exception'])) {
-            return null;
+            $code = (string) ($body['errorcode'] ?? 'exception');
+
+            return ['code' => $code, 'transient' => in_array($code, self::TRANSIENT_ERRORS, true)];
         }
 
-        return $body;
+        return null;
+    }
+
+    private function waitBeforeRetry(int $attempt): void
+    {
+        if ($this->retryDelayMs > 0) {
+            Sleep::for($this->retryDelayMs * $attempt)->milliseconds();
+        }
+    }
+
+    /**
+     * Make many calls, a few at a time. Moodle's database refuses connections when it gets too many at
+     * once, so refused calls are retried and anything still missing is reported instead of dropped.
+     *
+     * @param  array<int, array<string, mixed>>  $paramsByKey
+     * @return array{data: array<int, array<mixed>>, failed: array<int, array{code: string, transient: bool}>}
+     */
+    private function callMany(string $wsfunction, array $paramsByKey): array
+    {
+        $data = [];
+        $failed = [];
+        $pending = $this->isConfigured() ? $paramsByKey : [];
+        $deadGroups = 0;
+
+        for ($attempt = 1; $pending !== []; $attempt++) {
+            $failed = array_diff_key($failed, $pending);
+            $retry = [];
+            foreach (array_chunk($pending, max(1, $this->maxConcurrency), true) as $chunk) {
+                $keys = array_keys($chunk);
+                $responses = Http::pool(fn ($pool) => array_map(function (int $key) use ($pool, $chunk, $wsfunction) {
+                    [$url, $query] = $this->buildCall($wsfunction, $chunk[$key]);
+
+                    return $pool->connectTimeout($this->connectTimeoutSeconds)->timeout($this->timeoutSeconds)->get($url, $query);
+                }, $keys));
+
+                $answered = false;
+                foreach ($keys as $index => $key) {
+                    $response = $responses[$index] ?? null;
+                    $failure = $this->failureIn($response);
+                    $answered = $answered || ! ($failure['transient'] ?? false);
+                    if ($failure === null) {
+                        $data[$key] = $response->json();
+
+                        continue;
+                    }
+                    $failed[$key] = $failure;
+                    if ($failure['transient']) {
+                        $retry[$key] = $chunk[$key];
+                    }
+                }
+
+                $deadGroups = $answered ? 0 : $deadGroups + 1;
+                if ($deadGroups > 0 && $deadGroups < self::MAX_DEAD_GROUPS) {
+                    $this->waitBeforeRetry($deadGroups); // Give a busy Moodle time to recover.
+                }
+                if ($deadGroups >= self::MAX_DEAD_GROUPS) {
+                    $unanswered = array_diff_key($pending, $data, $failed);
+
+                    return ['data' => $data, 'failed' => $failed + array_map(fn () => ['code' => 'not_tried', 'transient' => true], $unanswered)];
+                }
+            }
+            if ($attempt >= $this->maxAttempts) {
+                break;
+            }
+            $pending = $retry;
+            if ($pending !== []) {
+                $this->waitBeforeRetry($attempt);
+            }
+        }
+
+        return ['data' => $data, 'failed' => $failed];
+    }
+
+    /**
+     * @param  array<int, int>  $ids
+     * @param  callable(int): array<string, mixed>  $params
+     * @return array<int, array<string, mixed>>
+     */
+    private static function paramsById(array $ids, callable $params): array
+    {
+        $out = [];
+        foreach ($ids as $id) {
+            $out[(int) $id] = $params((int) $id);
+        }
+
+        return $out;
     }
 
     /**
@@ -304,100 +459,29 @@ class MoodleService
      */
     public function getGradesTablesForCourses(int $moodleUserId, array $courseIds): array
     {
-        if (! $this->isConfigured()) {
-            return [];
-        }
+        $result = $this->callMany('gradereport_user_get_grades_table', self::paramsById(
+            $courseIds,
+            fn (int $id) => ['userid' => $moodleUserId, 'courseid' => $id],
+        ));
 
-        $ids = array_values(array_unique(array_map('intval', $courseIds)));
-        if (count($ids) === 0) {
-            return [];
-        }
-
-        [$urlBase, $baseQuery] = $this->buildCall('gradereport_user_get_grades_table', [
-            'userid' => $moodleUserId,
-        ]);
-
-        $out = [];
-        foreach (array_chunk($ids, self::POOL_CHUNK_SIZE) as $chunk) {
-            $responses = Http::pool(function ($pool) use ($chunk, $urlBase, $baseQuery) {
-                $reqs = [];
-                foreach ($chunk as $cid) {
-                    $reqs[] = $pool->connectTimeout($this->connectTimeoutSeconds)
-                        ->timeout($this->timeoutSeconds)
-                        ->get($urlBase, array_merge($baseQuery, ['courseid' => $cid]));
-                }
-                return $reqs;
-            });
-
-            foreach ($chunk as $index => $cid) {
-                $res = $responses[$index] ?? null;
-                if (! $res || ! $res->successful()) {
-                    $out[$cid] = null;
-                    continue;
-                }
-                $json = $res->json();
-                if (! is_array($json) || isset($json['exception'])) {
-                    $out[$cid] = null;
-                    continue;
-                }
-                $out[$cid] = $json;
-            }
-        }
-
-        return $out;
+        return $result['data'] + array_fill_keys(array_keys($result['failed']), null);
     }
 
     /**
-     * Get grades table for many users in parallel (same course).
-     *
-     * This avoids N sequential HTTP calls which can be very slow for large courses.
+     * Get grades table for several users (same course), one call each.
+     * Prefer getGradesTablesForCourse, which gets the whole course in one call.
      *
      * @param  array<int, int>  $moodleUserIds
      * @return array<int, array<mixed>|null> map: moodleUserId => grades table (or null on failure)
      */
     public function getGradesTablesForUsers(int $courseId, array $moodleUserIds): array
     {
-        if (! $this->isConfigured()) {
-            return [];
-        }
+        $result = $this->callMany('gradereport_user_get_grades_table', self::paramsById(
+            $moodleUserIds,
+            fn (int $id) => ['courseid' => $courseId, 'userid' => $id],
+        ));
 
-        $ids = array_values(array_unique(array_map('intval', $moodleUserIds)));
-        if (count($ids) === 0) {
-            return [];
-        }
-
-        [$urlBase, $baseQuery] = $this->buildCall('gradereport_user_get_grades_table', [
-            'courseid' => $courseId,
-        ]);
-
-        $out = [];
-        foreach (array_chunk($ids, self::POOL_CHUNK_SIZE) as $chunk) {
-            $responses = Http::pool(function ($pool) use ($chunk, $urlBase, $baseQuery) {
-                $reqs = [];
-                foreach ($chunk as $uid) {
-                    $reqs[] = $pool->connectTimeout($this->connectTimeoutSeconds)
-                        ->timeout($this->timeoutSeconds)
-                        ->get($urlBase, array_merge($baseQuery, ['userid' => $uid]));
-                }
-                return $reqs;
-            });
-
-            foreach ($chunk as $i => $uid) {
-                $res = $responses[$i] ?? null;
-                if (! $res || ! $res->successful()) {
-                    $out[$uid] = null;
-                    continue;
-                }
-                $json = $res->json();
-                if (! is_array($json) || isset($json['exception'])) {
-                    $out[$uid] = null;
-                    continue;
-                }
-                $out[$uid] = $json;
-            }
-        }
-
-        return $out;
+        return $result['data'] + array_fill_keys(array_keys($result['failed']), null);
     }
 
     /**
@@ -447,52 +531,36 @@ class MoodleService
     }
 
     /**
-     * Get courses for many categories in parallel.
+     * Every course on the site, in one call.
      *
-     * @param  array<int, int>  $categoryIds
-     * @return array<int, array<int, array<string, mixed>>|null> map: categoryId => courses (or null)
+     * @return array<int, array<string, mixed>>|null
      */
-    public function getCoursesByCategories(array $categoryIds): array
+    public function getAllCourses(): ?array
     {
-        if (! $this->isConfigured()) {
-            return [];
-        }
+        $result = $this->call('core_course_get_courses_by_field');
 
-        $ids = array_values(array_unique(array_map('intval', $categoryIds)));
-        if (count($ids) === 0) {
-            return [];
-        }
+        return is_array($result['courses'] ?? null) ? $result['courses'] : null;
+    }
 
-        [$urlBase, $baseQuery] = $this->buildCall('core_course_get_courses_by_field', [
-            'field' => 'category',
-        ]);
+    /**
+     * Grades tables for a whole course in one call. People Moodle leaves out are simply absent.
+     *
+     * @return array<int, array<mixed>>|null map: moodleUserId => grades table, or null when Moodle refuses
+     */
+    public function getGradesTablesForCourse(int $courseId): ?array
+    {
+        $result = $this->call('gradereport_user_get_grades_table', [
+            'courseid' => $courseId,
+            'userid' => 0,
+        ], self::BULK_GRADES_TIMEOUT_SECONDS);
+        if ($result === null && $this->lastCallRefused) {
+            return null;
+        }
 
         $out = [];
-        foreach (array_chunk($ids, self::POOL_CHUNK_SIZE) as $chunk) {
-            $responses = Http::pool(function ($pool) use ($chunk, $urlBase, $baseQuery) {
-                $reqs = [];
-                foreach ($chunk as $cid) {
-                    $reqs[] = $pool->connectTimeout($this->connectTimeoutSeconds)
-                        ->timeout($this->timeoutSeconds)
-                        ->get($urlBase, array_merge($baseQuery, ['value' => $cid]));
-                }
-                return $reqs;
-            });
-
-            foreach ($chunk as $index => $cid) {
-                $res = $responses[$index] ?? null;
-                if (! $res || ! $res->successful()) {
-                    $out[$cid] = null;
-                    continue;
-                }
-                $json = $res->json();
-                if (isset($json['courses']) && is_array($json['courses'])) {
-                    $out[$cid] = $json['courses'];
-                } elseif (is_array($json)) {
-                    $out[$cid] = $json;
-                } else {
-                    $out[$cid] = null;
-                }
+        foreach ($result['tables'] ?? [] as $table) {
+            if (isset($table['userid'])) {
+                $out[(int) $table['userid']] = ['tables' => [$table]];
             }
         }
 
@@ -500,27 +568,71 @@ class MoodleService
     }
 
     /**
-     * Get enrolled users for a course.
+     * @return array<int, array<string, string>>
+     */
+    private function enrolledUsersOptions(bool $withRoles = false): array
+    {
+        return [
+            ['name' => 'onlyactive', 'value' => '1'],
+            ['name' => 'userfields', 'value' => self::ENROLLED_USER_FIELDS.($withRoles ? ',roles' : '')],
+        ];
+    }
+
+    /**
+     * Enrolments with each person's roles, reporting any course that could not be read.
+     *
+     * @param  array<int, int>  $courseIds
+     * @return array{data: array<int, array<mixed>>, failed: array<int, array{code: string, transient: bool}>}
+     */
+    public function getEnrolmentsForCourses(array $courseIds): array
+    {
+        return $this->callMany('core_enrol_get_enrolled_users', self::paramsById(
+            $courseIds,
+            fn (int $id) => ['courseid' => $id, 'options' => $this->enrolledUsersOptions(withRoles: true)],
+        ));
+    }
+
+    /**
+     * Keep only people enrolled as students. If the LMS does not share roles, everyone is kept.
+     *
+     * @param  array<mixed>  $users
+     * @return list<array<string, mixed>>
+     */
+    public static function onlyStudents(array $users): array
+    {
+        $studentRoles = config('moodle.student_roles');
+
+        return array_values(array_filter($users, function ($user) use ($studentRoles) {
+            if (! is_array($user) || ! isset($user['id'])) {
+                return false;
+            }
+            if (! is_array($user['roles'] ?? null)) {
+                return true;
+            }
+
+            return array_intersect(array_map('strtolower', array_column($user['roles'], 'shortname')), $studentRoles) !== [];
+        }));
+    }
+
+    /** @param  array<string, mixed>  $user */
+    public static function displayName(array $user): string
+    {
+        $name = trim((string) (($user['fullname'] ?? '') ?: (($user['firstname'] ?? '').' '.($user['lastname'] ?? ''))));
+
+        return $name !== '' ? $name : 'User '.(int) $user['id'];
+    }
+
+    /**
+     * Get enrolled users for a course, with their roles.
      * Uses core_enrol_get_enrolled_users.
      *
      * @return array<int, array<string, mixed>>|null
      */
-    /**
-     * @return array<int, array<string, string>>
-     */
-    private function enrolledUsersOptions(): array
-    {
-        return [
-            ['name' => 'onlyactive', 'value' => '1'],
-            ['name' => 'userfields', 'value' => self::ENROLLED_USER_FIELDS],
-        ];
-    }
-
     public function getEnrolledUsers(int $courseId): ?array
     {
         $result = $this->call('core_enrol_get_enrolled_users', [
             'courseid' => $courseId,
-            'options' => $this->enrolledUsersOptions(),
+            'options' => $this->enrolledUsersOptions(withRoles: true),
         ]);
 
         if ($result === null || ! is_array($result)) {
@@ -538,43 +650,12 @@ class MoodleService
      */
     public function getEnrolledUsersForCourses(array $courseIds): array
     {
-        if (! $this->isConfigured()) {
-            return [];
-        }
+        $result = $this->callMany('core_enrol_get_enrolled_users', self::paramsById(
+            $courseIds,
+            fn (int $id) => ['courseid' => $id, 'options' => $this->enrolledUsersOptions()],
+        ));
 
-        $ids = array_values(array_unique(array_map('intval', $courseIds)));
-        if (count($ids) === 0) {
-            return [];
-        }
-
-        [$urlBase, $baseQuery] = $this->buildCall('core_enrol_get_enrolled_users', [
-            'options' => $this->enrolledUsersOptions(),
-        ]);
-
-        $out = [];
-        foreach (array_chunk($ids, self::POOL_CHUNK_SIZE) as $chunk) {
-            $responses = Http::pool(function ($pool) use ($chunk, $urlBase, $baseQuery) {
-                $reqs = [];
-                foreach ($chunk as $courseId) {
-                    $reqs[] = $pool->connectTimeout($this->connectTimeoutSeconds)
-                        ->timeout($this->timeoutSeconds)
-                        ->get($urlBase, array_merge($baseQuery, ['courseid' => $courseId]));
-                }
-                return $reqs;
-            });
-
-            foreach ($chunk as $index => $courseId) {
-                $res = $responses[$index] ?? null;
-                if (! $res || ! $res->successful()) {
-                    $out[$courseId] = null;
-                    continue;
-                }
-                $json = $res->json();
-                $out[$courseId] = is_array($json) ? $json : null;
-            }
-        }
-
-        return $out;
+        return $result['data'] + array_fill_keys(array_keys($result['failed']), null);
     }
 
     /**
