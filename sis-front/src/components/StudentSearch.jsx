@@ -1,26 +1,20 @@
 import React, { useDeferredValue, useId, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
+import { findStudents } from '../lib/findStudents';
 import { useSchoolData } from '../lib/schoolData';
 
 const MAX_RESULTS = 8;
 
 /** Find a student by name, username or email. Works with the mouse or arrow keys and Enter. */
-export default function StudentSearch({ onSelect, className = '', autoFocus = false }) {
+export default function StudentSearch({ onSelect, className = '' }) {
   const { students, metrics } = useSchoolData();
   const [text, setText] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const listId = useId();
-  const query = useDeferredValue(text).trim().toLowerCase();
+  const query = useDeferredValue(text).trim();
 
-  const matches = useMemo(() => {
-    if (!query) return [];
-    const words = query.split(/\s+/);
-    return students.filter((s) => {
-      const haystack = `${s.fullname} ${s.username} ${s.email}`.toLowerCase();
-      return words.every((word) => haystack.includes(word));
-    });
-  }, [students, query]);
+  const matches = useMemo(() => (query ? findStudents(students, query) : []), [students, query]);
   const shown = matches.slice(0, MAX_RESULTS);
   const showList = open && query !== '';
 
@@ -56,7 +50,6 @@ export default function StudentSearch({ onSelect, className = '', autoFocus = fa
         aria-autocomplete="list"
         aria-activedescendant={showList && shown[active] ? `${listId}-${active}` : undefined}
         autoComplete="off"
-        autoFocus={autoFocus}
         value={text}
         placeholder="Find a student"
         onChange={(e) => {
