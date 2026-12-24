@@ -160,6 +160,8 @@ const App = () => {
 
   const menuItems = Object.values(SIS_NAV);
   const isAdmin = userRole === 'admin';
+  // Grade Reports has its own searchable student list.
+  const showStudentSearch = isAdmin && activeTab !== 'moodle';
   const activeMenuLabel = SIS_NAV[activeTab]?.label || '';
 
   const renderContent = () => {
@@ -267,9 +269,9 @@ const App = () => {
             >
               <Menu size={22} />
             </button>
-            <span className={`text-gray-900 font-semibold truncate ${isAdmin ? 'hidden sm:inline' : ''}`}>{activeMenuLabel}</span>
+            <span className={`text-gray-900 font-semibold truncate ${showStudentSearch ? 'hidden sm:inline' : ''}`}>{activeMenuLabel}</span>
           </div>
-          {isAdmin && (
+          {showStudentSearch && (
             <StudentSearch
               className="flex-1 max-w-md"
               onSelect={(student) => navigate(`/${SIS_NAV.moodle.path}?student=${student.id}`)}
