@@ -26,6 +26,7 @@ class User extends Authenticatable
     protected $fillable = [
         'name',
         'email',
+        'tenant',
         'moodle_user_id',
         'password',
         'roles',
@@ -62,12 +63,23 @@ class User extends Authenticatable
     {
         $roles = $this->roles;
         if (! is_array($roles) || empty($roles)) {
-            return ['admin'];
+            return ['student'];
         }
         $list = array_values(array_unique(array_map(fn ($r) => (string) $r, $roles)));
         usort($list, fn ($a, $b) => ($a === 'admin' ? 0 : 1) <=> ($b === 'admin' ? 0 : 1));
 
         return $list;
+    }
+
+    /**
+     * The account for this person on this LMS, or a new one.
+     *
+     * Accounts from before the LMS was recorded (null tenant) are never reused: their Moodle id and admin
+     * role may have come from a different LMS, or from a different person.
+     */
+    public static function findForMoodleLogin(string $tenant, int $moodleUserId): self
+    {
+        return self::firstOrNew(['tenant' => $tenant, 'moodle_user_id' => $moodleUserId]);
     }
 
     public function hasRole(string $role): bool
