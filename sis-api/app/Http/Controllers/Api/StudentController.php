@@ -14,7 +14,7 @@ class StudentController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        $query = Student::query()->orderBy('sis_id');
+        $query = Student::forCurrentTenant()->orderBy('sis_id');
 
         if ($request->boolean('with_grades')) {
             $query->with(['grades' => fn ($q) => $q->latest('fetched_at')->limit(5)]);
@@ -73,6 +73,7 @@ class StudentController extends Controller
             $sisId = 'STU'.str_pad((string) $nextNum, 3, '0', STR_PAD_LEFT);
 
             $student = Student::create([
+                'tenant' => $request->attributes->get('sis_tenant'),
                 'sis_id' => $sisId,
                 'name' => $validated['name'],
                 'email' => $validated['email'],
@@ -112,7 +113,7 @@ class StudentController extends Controller
      */
     public function destroy(string $id): JsonResponse
     {
-        $student = Student::find($id);
+        $student = Student::forCurrentTenant()->find($id);
 
         if (! $student) {
             return response()->json(['message' => 'Student not found'], 404);
@@ -129,7 +130,7 @@ class StudentController extends Controller
      */
     public function grades(string $id): JsonResponse
     {
-        $student = Student::find($id);
+        $student = Student::forCurrentTenant()->find($id);
 
         if (! $student) {
             return response()->json(['message' => 'Student not found'], 404);
