@@ -3,9 +3,11 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\MoodleSnapshot;
 use App\Models\Student;
 use App\Models\StudentGrade;
 use App\Services\MoodleService;
+use App\Services\MoodleSyncService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -31,7 +33,7 @@ class MoodleController extends Controller
         $requested = trim(strtolower($requested));
         $user = $request->user();
         if (! $user) {
-            return 'admin';
+            return 'student';
         }
         return $user->hasRole($requested) ? $requested : $user->roleList()[0];
     }
@@ -49,274 +51,65 @@ class MoodleController extends Controller
         return $request->boolean('refresh', false) && $this->activeRole($request) !== 'student';
     }
 
-    /**
-     * One cached scan of categories, courses, and enrolments (shared by dashboard + student picker).
-     *
-     * @return array{
-     *   students: array<int, array{id: int, fullname: string, email: string, username: string}>,
-     *   total_categories: int,
-     *   total_courses: int,
-     *   total_students: int,
-     *   students_per_category: array<int, array{category_id: int, category_name: string, student_count: int}>,
-     *   cached_at: string
-     * }|null
-     */
-    private function forgetSiteCaches(): void
+    private function snapshot(): MoodleSnapshot
     {
-        Cache::forget($this->moodleCacheKey('site_structure'));
-        Cache::forget($this->moodleCacheKey('site_enrolment_data'));
-        Cache::forget($this->moodleCacheKey('site_students'));
-        Cache::forget($this->moodleCacheKey('overview_metrics'));
+        return MoodleSnapshot::forTenant((string) request()->attributes->get('sis_tenant', 'ecamel'));
     }
 
-    /**
-     * Fast path: categories + course counts only (no per-course enrolment scan).
-     *
-     * @return array{
-     *   categories: array<int, array{id: int, name: string}>,
-     *   course_to_category: array<int, int>,
-     *   total_categories: int,
-     *   total_courses: int,
-     *   cached_at: string
-     * }|null
-     */
-    private function rememberSiteStructureData(bool $forceRefresh = false): ?array
+    /** @return array{synced_at: ?string, running: bool, due: bool, last_failed: bool} */
+    private function syncState(MoodleSnapshot $snapshot): array
     {
-        $cacheKey = $this->moodleCacheKey('site_structure');
-
-        if ($forceRefresh) {
-            $this->forgetSiteCaches();
-        }
-
-        $cached = Cache::get($cacheKey);
-        if (is_array($cached)) {
-            return $cached;
-        }
-
-        $lockKey = $this->moodleCacheKey('site_structure_lock');
-
-        try {
-            return Cache::lock($lockKey, 120)->block(120, function () use ($cacheKey) {
-                $cached = Cache::get($cacheKey);
-                if (is_array($cached)) {
-                    return $cached;
-                }
-
-                $data = $this->buildSiteStructureData();
-                if ($data !== null) {
-                    Cache::put($cacheKey, $data, now()->addMinutes(30));
-                }
-
-                return $data;
-            });
-        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
-            return Cache::get($cacheKey);
-        }
+        return [
+            'synced_at' => $snapshot->synced_at?->toIso8601String(),
+            'running' => $snapshot->isRunning(),
+            'due' => $snapshot->isDue(),
+            'last_failed' => $snapshot->lastAttemptFailed(),
+        ];
     }
 
-    /**
-     * @return array{
-     *   categories: array<int, array{id: int, name: string}>,
-     *   course_to_category: array<int, int>,
-     *   total_categories: int,
-     *   total_courses: int,
-     *   cached_at: string
-     * }|null
-     */
-    private function buildSiteStructureData(): ?array
+    /** @return array<string, mixed> */
+    private function metrics(MoodleSnapshot $snapshot): array
     {
-        $cats = $this->moodle->getCourseCategories();
-        if ($cats === null) {
-            return null;
-        }
-
-        $categories = [];
-        foreach ($cats as $c) {
-            if (! is_array($c) || ! isset($c['id'])) {
-                continue;
-            }
-            $categories[] = [
-                'id' => (int) $c['id'],
-                'name' => (string) ($c['name'] ?? ''),
-            ];
-        }
-
-        $categoryIds = array_column($categories, 'id');
-        $coursesByCategory = $this->moodle->getCoursesByCategories($categoryIds);
-
-        $totalCourses = 0;
-        $courseToCategory = [];
-        foreach ($categoryIds as $cid) {
-            $courses = $coursesByCategory[$cid] ?? null;
-            if (! is_array($courses)) {
-                continue;
-            }
-            $totalCourses += count($courses);
-            foreach ($courses as $course) {
-                if (! isset($course['id'])) {
-                    continue;
-                }
-                $courseToCategory[(int) $course['id']] = $cid;
-            }
-        }
+        $data = $snapshot->payload;
 
         return [
-            'categories' => $categories,
-            'course_to_category' => $courseToCategory,
-            'total_categories' => count($categories),
-            'total_courses' => $totalCourses,
-            'cached_at' => now()->toIso8601String(),
+            'total_categories' => $data ? count($data['categories']) : null,
+            'total_courses' => $data ? count($data['courses']) : null,
+            'total_students' => $data ? count($data['students']) : null,
+            'empty_courses' => $data ? count(array_filter($data['courses'], fn (array $c) => $c['student_count'] === 0)) : null,
+            'unreadable_courses' => $data['unreadable_courses'] ?? 0,
+            'students_per_category' => array_map(fn (array $c) => [
+                'category_id' => $c['id'],
+                'category_name' => $c['name'],
+                'student_count' => $c['student_count'],
+            ], $data['categories'] ?? []),
+            'sync' => $this->syncState($snapshot),
         ];
     }
 
     /**
-     * @param  array<int, array{id: int, fullname: string, email: string, username: string}>  $usersById
-     * @return array<int, array{id: int, fullname: string, email: string, username: string}>
+     * Copy the latest data from Moodle. Slow (a minute or more), so the page calls it in the background.
      */
-    private function sortStudentList(array $usersById): array
+    public function sync(Request $request, MoodleSyncService $sync): JsonResponse
     {
-        $students = array_values($usersById);
-        usort($students, function (array $a, array $b) {
-            return strcasecmp($a['fullname'] ?? '', $b['fullname'] ?? '');
+        if ($denied = $this->forbidIfStudent($request)) {
+            return $denied;
+        }
+        if (! $this->moodle->isConfigured()) {
+            return response()->json(['message' => 'Moodle is not configured'], 503);
+        }
+
+        // Finish even if the person closes the page.
+        ignore_user_abort(true);
+        set_time_limit(0);
+
+        $status = $sync->sync((string) $request->attributes->get('sis_tenant', 'ecamel'));
+
+        return response()->json($this->metrics($this->snapshot()), match ($status) {
+            MoodleSyncService::SYNCED => 200,
+            MoodleSyncService::RUNNING => 202,
+            default => 502,
         });
-
-        return $students;
-    }
-
-    /**
-     * @param  array<string, mixed>  $cached
-     * @return array<string, mixed>
-     */
-    private function hydrateEnrolmentCache(array $cached, bool $includeStudentList): array
-    {
-        if ($includeStudentList && empty($cached['students']) && ! empty($cached['users_by_id']) && is_array($cached['users_by_id'])) {
-            $cached['students'] = $this->sortStudentList($cached['users_by_id']);
-        }
-
-        return $cached;
-    }
-
-    private function rememberSiteEnrolmentData(bool $forceRefresh = false, bool $includeStudentList = true): ?array
-    {
-        $cacheKey = $this->moodleCacheKey('site_enrolment_data');
-
-        if ($forceRefresh) {
-            $this->forgetSiteCaches();
-        }
-
-        $cached = Cache::get($cacheKey);
-        if (is_array($cached)) {
-            if (! $includeStudentList || ! empty($cached['students'])) {
-                return $this->hydrateEnrolmentCache($cached, $includeStudentList);
-            }
-        }
-
-        $lockKey = $this->moodleCacheKey('site_enrolment_lock');
-
-        try {
-            return Cache::lock($lockKey, 120)->block(120, function () use ($cacheKey, $includeStudentList) {
-                $cached = Cache::get($cacheKey);
-                if (is_array($cached)) {
-                    if (! $includeStudentList || ! empty($cached['students'])) {
-                        return $this->hydrateEnrolmentCache($cached, $includeStudentList);
-                    }
-                    if (! empty($cached['users_by_id']) && is_array($cached['users_by_id'])) {
-                        $cached['students'] = $this->sortStudentList($cached['users_by_id']);
-                        Cache::put($cacheKey, $cached, now()->addMinutes(30));
-
-                        return $cached;
-                    }
-                }
-
-                $built = $this->buildSiteEnrolmentData($includeStudentList);
-                if ($built !== null) {
-                    Cache::put($cacheKey, $built, now()->addMinutes(30));
-                }
-
-                return $built;
-            });
-        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
-            $cached = Cache::get($cacheKey);
-
-            return is_array($cached) ? $this->hydrateEnrolmentCache($cached, $includeStudentList) : null;
-        }
-    }
-
-    /**
-     * @return array{
-     *   users_by_id: array<int, array{id: int, fullname: string, email: string, username: string}>,
-     *   students: array<int, array{id: int, fullname: string, email: string, username: string}>|null,
-     *   total_categories: int,
-     *   total_courses: int,
-     *   total_students: int,
-     *   students_per_category: array<int, array{category_id: int, category_name: string, student_count: int}>,
-     *   cached_at: string
-     * }|null
-     */
-    private function buildSiteEnrolmentData(bool $includeStudentList): ?array
-    {
-        $structure = $this->rememberSiteStructureData(false);
-        if ($structure === null) {
-            return null;
-        }
-
-        $categories = $structure['categories'];
-        $courseToCategory = $structure['course_to_category'];
-        $courseIds = array_keys($courseToCategory);
-        $enrolledByCourse = $this->moodle->getEnrolledUsersForCourses($courseIds);
-
-        $usersById = [];
-        $studentsPerCategory = [];
-        foreach ($courseIds as $courseId) {
-            $cid = $courseToCategory[$courseId] ?? null;
-            if (! $cid) {
-                continue;
-            }
-            $users = $enrolledByCourse[$courseId] ?? null;
-            if (! is_array($users)) {
-                continue;
-            }
-            foreach ($users as $u) {
-                if (! is_array($u) || ! isset($u['id'])) {
-                    continue;
-                }
-                $uid = (int) $u['id'];
-                $studentsPerCategory[$cid][$uid] = true;
-
-                if (isset($usersById[$uid])) {
-                    continue;
-                }
-                $fullname = trim((string) (($u['fullname'] ?? '') ?: (($u['firstname'] ?? '').' '.($u['lastname'] ?? ''))));
-                $usersById[$uid] = [
-                    'id' => $uid,
-                    'fullname' => $fullname !== '' ? $fullname : ('User '.$uid),
-                    'email' => (string) ($u['email'] ?? ''),
-                    'username' => (string) ($u['username'] ?? ''),
-                ];
-            }
-        }
-
-        $studentBuckets = [];
-        foreach ($categories as $cat) {
-            $cid = $cat['id'];
-            $studentBuckets[] = [
-                'category_id' => $cid,
-                'category_name' => $cat['name'],
-                'student_count' => isset($studentsPerCategory[$cid])
-                    ? count($studentsPerCategory[$cid])
-                    : 0,
-            ];
-        }
-
-        return [
-            'users_by_id' => $usersById,
-            'students' => $includeStudentList ? $this->sortStudentList($usersById) : null,
-            'total_categories' => $structure['total_categories'],
-            'total_courses' => $structure['total_courses'],
-            'total_students' => count($usersById),
-            'students_per_category' => $studentBuckets,
-            'cached_at' => now()->toIso8601String(),
-        ];
     }
 
     /**
@@ -324,7 +117,7 @@ class MoodleController extends Controller
      */
     public function linkStudent(string $id): JsonResponse
     {
-        $student = Student::find($id);
+        $student = Student::forCurrentTenant()->find($id);
 
         if (! $student) {
             return response()->json(['message' => 'Student not found'], 404);
@@ -361,15 +154,8 @@ class MoodleController extends Controller
             return response()->json(['message' => 'Moodle is not configured'], 503);
         }
 
-        $forceRefresh = $request->boolean('refresh', false);
-        $cacheKey = $this->moodleCacheKey('categories');
-        if ($forceRefresh) {
-            Cache::forget($cacheKey);
-        }
-
-        $cats = Cache::remember($cacheKey, now()->addSeconds(60), function () {
-            return $this->moodle->getCourseCategories();
-        });
+        $cats = $this->snapshot()->payload['categories']
+            ?? Cache::remember($this->moodleCacheKey('categories'), now()->addSeconds(60), fn () => $this->moodle->getCourseCategories());
         if ($cats === null) {
             return response()->json(['message' => 'Could not fetch Moodle categories'], 502);
         }
@@ -403,23 +189,16 @@ class MoodleController extends Controller
             return response()->json(['message' => 'Moodle is not configured'], 503);
         }
 
-        $forceRefresh = $this->canForceRefresh($request);
-        $data = $this->rememberSiteEnrolmentData($forceRefresh, true);
-
-        if ($data === null) {
-            return response()->json(['message' => 'Could not fetch Moodle site students'], 502);
-        }
-
-        $students = $data['students'] ?? [];
+        $snapshot = $this->snapshot();
 
         return response()->json([
-            'students' => $students,
-            'cached_at' => $data['cached_at'],
+            'students' => $snapshot->payload['students'] ?? [],
+            'sync' => $this->syncState($snapshot),
         ]);
     }
 
     /**
-     * Simple aggregate metrics for dashboard: total categories and total courses.
+     * Dashboard numbers from the last complete sync. Never calls Moodle.
      */
     public function overviewMetrics(Request $request): JsonResponse
     {
@@ -430,39 +209,7 @@ class MoodleController extends Controller
             return response()->json(['message' => 'Moodle is not configured'], 503);
         }
 
-        $forceRefresh = $this->canForceRefresh($request);
-        $includeStudents = $request->boolean('include_students', true);
-
-        if (! $includeStudents) {
-            $structure = $this->rememberSiteStructureData($forceRefresh);
-            if ($structure === null) {
-                return response()->json(['message' => 'Could not fetch Moodle overview metrics'], 502);
-            }
-
-            return response()->json([
-                'total_categories' => $structure['total_categories'],
-                'total_courses' => $structure['total_courses'],
-                'total_students' => null,
-                'students_per_category' => [],
-                'cached_at' => $structure['cached_at'],
-                'partial' => true,
-            ]);
-        }
-
-        $data = $this->rememberSiteEnrolmentData($forceRefresh, false);
-
-        if ($data === null) {
-            return response()->json(['message' => 'Could not fetch Moodle overview metrics'], 502);
-        }
-
-        return response()->json([
-            'total_categories' => $data['total_categories'],
-            'total_courses' => $data['total_courses'],
-            'total_students' => $data['total_students'],
-            'students_per_category' => $data['students_per_category'],
-            'cached_at' => $data['cached_at'],
-            'partial' => false,
-        ]);
+        return response()->json($this->metrics($this->snapshot()));
     }
 
     /**
@@ -475,19 +222,19 @@ class MoodleController extends Controller
         }
 
         $categoryIdInt = (int) $categoryId;
-        $forceRefresh = $request->boolean('refresh', false);
-        $cacheKey = $this->moodleCacheKey('courses_by_category_'.$categoryIdInt);
-        if ($forceRefresh) {
-            Cache::forget($cacheKey);
-        }
-
-        $courses = Cache::remember($cacheKey, now()->addSeconds(60), function () use ($categoryIdInt) {
-            return $this->moodle->getCoursesByCategory($categoryIdInt);
-        });
+        $saved = $this->snapshot()->payload;
+        $courses = $saved
+            ? array_filter($saved['courses'], fn (array $c) => $c['categoryid'] === $categoryIdInt)
+            : Cache::remember(
+                $this->moodleCacheKey('courses_by_category_'.$categoryIdInt),
+                now()->addSeconds(60),
+                fn () => $this->moodle->getCoursesByCategory($categoryIdInt)
+            );
         if ($courses === null) {
             return response()->json(['message' => 'Could not fetch Moodle courses for this category'], 502);
         }
 
+        $showCounts = $this->activeRole($request) !== 'student';
         $out = [];
         foreach ($courses as $course) {
             if (! is_array($course) || ! isset($course['id'])) {
@@ -498,7 +245,7 @@ class MoodleController extends Controller
                 'fullname' => (string) ($course['fullname'] ?? ''),
                 'shortname' => (string) ($course['shortname'] ?? ''),
                 'categoryid' => isset($course['categoryid']) ? (int) $course['categoryid'] : $categoryIdInt,
-            ];
+            ] + ($showCounts && isset($course['student_count']) ? ['student_count' => $course['student_count']] : []);
         }
 
         return response()->json(['courses' => $out]);
@@ -520,50 +267,36 @@ class MoodleController extends Controller
 
         $forceRefresh = $this->canForceRefresh($request);
 
-        // Cache the transformed list for a short period to speed up repeated requests.
         $cacheKey = $this->moodleCacheKey('course_students_'.$courseIdInt);
 
         if ($forceRefresh) {
             Cache::forget($cacheKey);
         }
 
-        // NOTE: This endpoint can be slow because Moodle grades are fetched per student.
-        // We use short TTL + parallel fetching to keep it responsive while staying fresh.
-        $payload = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($courseIdInt) {
+        $payload = Cache::get($cacheKey);
+        if ($payload === null) {
             $users = $this->moodle->getEnrolledUsers($courseIdInt);
             if ($users === null) {
-                return null;
+                return response()->json(['message' => 'Could not fetch enrolled users for this course'], 502);
             }
 
-            $rawUsers = [];
-            $userIds = [];
-            foreach ($users as $u) {
-                if (! is_array($u) || ! isset($u['id'])) {
-                    continue;
-                }
-                $uid = (int) $u['id'];
-                $rawUsers[$uid] = $u;
-                $userIds[] = $uid;
+            $users = MoodleService::onlyStudents($users);
+            $tables = $users === [] ? [] : $this->moodle->getGradesTablesForCourse($courseIdInt);
+            if ($tables !== null) {
+                $missing = array_values(array_diff(array_column($users, 'id'), array_keys($tables)));
+                $tables += $this->moodle->getGradesTablesForUsers($courseIdInt, $missing);
             }
 
-            $tablesByUserId = $this->moodle->getGradesTablesForUsers($courseIdInt, $userIds);
-
+            $incomplete = false;
             $students = [];
-            foreach ($rawUsers as $moodleUserId => $u) {
-                $email = (string) ($u['email'] ?? '');
-                $fullname = trim((string) (($u['fullname'] ?? '') ?: (($u['firstname'] ?? '').' '.($u['lastname'] ?? ''))));
-
-                $percentage = null;
-                $table = $tablesByUserId[$moodleUserId] ?? null;
-                if (is_array($table)) {
-                    $percentage = self::extractCourseTotalPercentage($table);
-                }
-
+            foreach ($users as $user) {
+                $table = $tables[(int) $user['id']] ?? null;
+                $incomplete = $incomplete || $table === null;
                 $students[] = [
-                    'moodle_user_id' => (int) $moodleUserId,
-                    'fullname' => $fullname !== '' ? $fullname : ('User '.$moodleUserId),
-                    'email' => $email,
-                    'course_total_percentage' => $percentage,
+                    'moodle_user_id' => (int) $user['id'],
+                    'fullname' => MoodleService::displayName($user),
+                    'email' => (string) ($user['email'] ?? ''),
+                    'course_total_percentage' => $table === null ? null : self::extractCourseTotalPercentage($table),
                 ];
             }
 
@@ -579,15 +312,16 @@ class MoodleController extends Controller
                 return $pb <=> $pa;
             });
 
-            return [
+            $payload = [
                 'course_id' => $courseIdInt,
                 'fetched_at' => now()->toIso8601String(),
                 'students' => $students,
+                'incomplete' => $incomplete,
             ];
-        });
-
-        if ($payload === null) {
-            return response()->json(['message' => 'Could not fetch enrolled users for this course'], 502);
+            // Only complete lists are remembered, so a busy moment on Moodle does not stick.
+            if (! $incomplete) {
+                Cache::put($cacheKey, $payload, now()->addMinutes(5));
+            }
         }
 
         return response()->json($payload);
@@ -598,7 +332,7 @@ class MoodleController extends Controller
      */
     public function fetchGrades(string $studentId): JsonResponse
     {
-        $student = Student::find($studentId);
+        $student = Student::forCurrentTenant()->find($studentId);
 
         if (! $student) {
             return response()->json(['message' => 'Student not found'], 404);
@@ -723,7 +457,7 @@ class MoodleController extends Controller
             Cache::forget($cacheKey);
         }
 
-        $payload = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($moodleUserIdInt) {
+        $payload = Cache::get($cacheKey) ?? (function () use ($moodleUserIdInt, $cacheKey) {
             $gradesData = $this->moodle->getCourseGrades($moodleUserIdInt);
             if ($gradesData === null) {
                 return null;
@@ -782,11 +516,17 @@ class MoodleController extends Controller
                 ];
             }
 
-            return [
+            $payload = [
                 'moodle_user_id' => $moodleUserIdInt,
                 'grades' => $out,
+                'incomplete' => in_array(null, $tablesByCourse, true),
             ];
-        });
+            if (! $payload['incomplete']) {
+                Cache::put($cacheKey, $payload, now()->addMinutes(5));
+            }
+
+            return $payload;
+        })();
 
         if ($payload === null) {
             return response()->json([
@@ -802,7 +542,7 @@ class MoodleController extends Controller
      */
     public function courseDetails(Request $request, string $studentId, string $courseId): JsonResponse
     {
-        $student = Student::find($studentId);
+        $student = Student::forCurrentTenant()->find($studentId);
 
         if (! $student) {
             return response()->json(['message' => 'Student not found'], 404);
