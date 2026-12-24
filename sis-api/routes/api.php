@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/tenants', [TenantController::class, 'index']);
 
-Route::middleware(['sis.tenant', 'throttle:10,1'])->group(function (): void {
+Route::middleware(['sis.tenant', 'throttle:login'])->group(function (): void {
     Route::post('/login', [AuthController::class, 'login']);
 });
 
@@ -34,6 +34,7 @@ Route::middleware(['sis.tenant', 'auth.api', 'throttle:60,1'])->group(function (
         Route::get('/moodle/course-grades/{studentId}/{courseId}', [MoodleController::class, 'courseDetails']);
         Route::post('/students/{id}/link-moodle', [MoodleController::class, 'linkStudent']);
         Route::get('/moodle/site-students', [MoodleController::class, 'moodleStudents']);
+        Route::post('/moodle/sync', [MoodleController::class, 'sync']);
         Route::get('/moodle/overview-metrics', [MoodleController::class, 'overviewMetrics']);
         Route::get('/moodle/course-students/{courseId}', [MoodleController::class, 'courseStudents']);
     });
