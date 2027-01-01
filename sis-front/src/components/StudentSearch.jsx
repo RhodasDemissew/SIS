@@ -40,7 +40,7 @@ export default function StudentSearch({ onSelect, className = '' }) {
 
   return (
     <div className={`relative ${className}`}>
-      <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" aria-hidden="true" />
+      <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" aria-hidden="true" />
       <input
         type="text"
         role="combobox"
@@ -60,10 +60,10 @@ export default function StudentSearch({ onSelect, className = '' }) {
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
-        className="w-full pl-10 pr-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-900 placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:border-indigo-600"
+        className="w-full pl-10 pr-3 py-2 rounded-lg border border-line-strong bg-surface text-sm text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
       />
       {showList && (
-        <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-lg border border-gray-200 bg-white shadow-lg overflow-hidden">
+        <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-lg border border-line bg-surface shadow-lg overflow-hidden">
           <ul id={listId} role="listbox" aria-label="Matching students">
             {shown.map((s, i) => (
               <li
@@ -74,20 +74,20 @@ export default function StudentSearch({ onSelect, className = '' }) {
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => choose(s)}
-                className={`px-3 py-2 cursor-pointer ${i === active ? 'bg-indigo-50' : ''}`}
+                className={`px-3 py-2 cursor-pointer ${i === active ? 'bg-accent-soft' : ''}`}
               >
-                <p className="text-sm font-semibold text-gray-900 truncate">{s.fullname}</p>
-                <p className="text-xs text-gray-600 truncate">{s.email || s.username}</p>
+                <p className="text-sm font-semibold text-ink truncate">{s.fullname}</p>
+                <p className="text-xs text-muted truncate">{s.email || s.username}</p>
               </li>
             ))}
           </ul>
           {matches.length > shown.length && (
-            <p className="px-3 py-2 text-xs text-gray-600 border-t border-gray-100">
+            <p className="px-3 py-2 text-xs text-muted border-t border-line">
               {matches.length - shown.length} more. Keep typing to narrow the list.
             </p>
           )}
           {matches.length === 0 && (
-            <p className="px-3 py-3 text-sm text-gray-600">
+            <p className="px-3 py-3 text-sm text-muted">
               {metrics?.sync?.synced_at || students.length
                 ? 'No student matches. Check the spelling or try their email.'
                 : 'The student list is not ready yet.'}
