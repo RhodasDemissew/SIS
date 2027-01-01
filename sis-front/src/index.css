@@ -5,8 +5,120 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    color-scheme: light;
+    --page: 245 246 252;
+    --surface: 255 255 255;
+    --sunken: 238 240 251;
+    --ink: 23 22 58;
+    --muted: 84 86 111;
+    --line: 225 227 240;
+    --line-strong: 190 193 217;
+    --accent: 79 70 229;
+    --accent-hover: 67 56 202;
+    --accent-text: 67 56 202;
+    --accent-soft: 236 237 255;
+    --mark: 79 70 229;
+    --good: 47 143 95;
+    --good-soft: 228 245 236;
+    --good-text: 25 100 62;
+    --fair: 201 138 12;
+    --fair-soft: 253 243 219;
+    --fair-text: 126 80 0;
+    --poor: 207 58 80;
+    --poor-soft: 253 233 236;
+    --poor-text: 166 30 54;
+  }
+
+  /* Paper is always light. */
+  @media not print {
+    .dark {
+      color-scheme: dark;
+      --page: 15 14 36;
+      --surface: 26 25 56;
+      --sunken: 37 36 75;
+      --ink: 238 239 251;
+      --muted: 172 174 206;
+      --line: 48 47 88;
+      --line-strong: 84 82 138;
+      --accent: 99 91 239;
+      --accent-hover: 118 110 247;
+      --accent-text: 176 179 255;
+      --accent-soft: 43 41 99;
+      --mark: 129 122 250;
+      --good: 54 165 111;
+      --good-soft: 23 58 54;
+      --good-text: 127 219 173;
+      --fair: 192 133 26;
+      --fair-soft: 62 49 36;
+      --fair-text: 244 200 104;
+      --poor: 232 88 109;
+      --poor-soft: 70 33 56;
+      --poor-text: 255 161 175;
+    }
+  }
+
+  body {
+    @apply bg-page text-ink;
+  }
+
   :focus-visible {
-    outline: 2px solid theme('colors.indigo.600');
+    outline: 2px solid rgb(var(--accent-text));
     outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line bg-surface;
+  }
+  .field {
+    @apply w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/40;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:border-accent hover:text-accent-text disabled:pointer-events-none disabled:opacity-60;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-70;
+  }
+}
+
+/* The marks in the login picture and the dashboard banner fill once. */
+@keyframes grow-bar {
+  from { transform: scaleX(0); }
+}
+@keyframes fill-ring {
+  from { stroke-dasharray: 0 100; }
+}
+.grow-bar {
+  transform-box: fill-box;
+  transform-origin: left;
+  animation: grow-bar 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+}
+.fill-ring {
+  animation: fill-ring 1.4s cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .grow-bar, .fill-ring {
+    animation: none;
+  }
+}
+
+/* On Grade Reports, printing gives the report card instead of the page. */
+.print-only {
+  display: none;
+}
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  body.has-report-card {
+    background: #fff;
+  }
+  body.has-report-card #root {
+    display: none;
+  }
+  body.has-report-card .print-only {
+    display: block;
   }
 }
