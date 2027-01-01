@@ -188,4 +188,65 @@ class MoodleSyncTest extends TestCase
         $this->actingAsRole()->postJson('/api/moodle/sync')->assertStatus(202)->assertJsonPath('total_students', null);
         $this->assertTrue(\App\Models\MoodleSnapshot::first()->sync_started_at->equalTo($newer));
     }
+
+    public function test_each_day_keeps_one_row_of_totals_for_the_growth_graph(): void
+    {
+        $this->travelTo('2027-01-04 08:00:00');
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk();
+        $this->travel(2)->hours();
+        $this->postJson('/api/moodle/sync')->assertOk();
+        $this->travelTo('2027-01-05 08:00:00');
+
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk()->assertJsonPath('history', [
+            ['day' => '2027-01-04', 'students' => 3, 'courses' => 3],
+            ['day' => '2027-01-05', 'students' => 3, 'courses' => 3],
+        ]);
+    }
+
+    public function test_the_day_in_the_growth_graph_is_the_day_at_the_school(): void
+    {
+        $this->travelTo('2027-01-04 22:30:00'); // already 5 January in Addis Ababa
+
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk()->assertJsonPath('history.0.day', '2027-01-05');
+    }
+
+    public function test_a_failed_sync_adds_nothing_to_the_growth_graph(): void
+    {
+        $this->busy = ['core_enrol_get_enrolled_users:21' => 99];
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertStatus(502);
+
+        $this->getJson('/api/moodle/overview-metrics')->assertOk()->assertJsonPath('history', []);
+    }
+
+    public function test_a_count_with_courses_missing_is_left_out_of_the_growth_graph(): void
+    {
+        $this->denied = [21 => 'nopermissions'];
+
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk()
+            ->assertJsonPath('unreadable_courses', 1)
+            ->assertJsonPath('history', []);
+    }
+
+    public function test_growth_is_kept_apart_for_each_lms(): void
+    {
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk();
+
+        $this->flushHeaders()->actingAsRole('admin', 'etss')->getJson('/api/moodle/overview-metrics')->assertOk()
+            ->assertJsonPath('history', [])
+            ->assertJsonPath('largest_courses', []);
+    }
+
+    public function test_the_dashboard_gets_the_largest_courses_and_how_full_courses_are(): void
+    {
+        $this->actingAsRole()->postJson('/api/moodle/sync')->assertOk()
+            ->assertJsonPath('largest_courses.0', ['id' => 11, 'name' => 'Maths 1', 'category_id' => 1, 'student_count' => 2])
+            ->assertJsonCount(3, 'largest_courses')
+            ->assertJsonPath('course_sizes', [
+                ['min' => 1, 'max' => 10, 'courses' => 3],
+                ['min' => 11, 'max' => 25, 'courses' => 0],
+                ['min' => 26, 'max' => 50, 'courses' => 0],
+                ['min' => 51, 'max' => 100, 'courses' => 0],
+                ['min' => 101, 'max' => null, 'courses' => 0],
+            ]);
+    }
 }
