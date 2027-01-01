@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SIS - Student Information System</title>
+    <meta name="description" content="Student records and grades for Dr. Nega Education Center, in one place." />
+    <meta name="theme-color" content="#1B1A3F" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      // Set the theme before anything is drawn, so dark mode does not flash white. See src/lib/theme.js.
+      (function () {
+        var theme = null;
+        try { theme = localStorage.getItem('sis_theme'); } catch (e) { /* storage is blocked */ }
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.classList.toggle('dark', theme === 'dark');
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
