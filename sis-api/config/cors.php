@@ -20,7 +20,8 @@ return [
 
     'exposed_headers' => [],
 
-    'max_age' => 0,
+    // The browser asks permission before each kind of request. Remembering the answer saves a round trip.
+    'max_age' => 7200,
 
     'supports_credentials' => true,
 
