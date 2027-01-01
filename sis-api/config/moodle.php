@@ -25,6 +25,8 @@ return [
         'stale_minutes' => (int) env('MOODLE_SYNC_STALE_MINUTES', 60),
         'retry_after_minutes' => 5,
         'timeout_minutes' => 10,
+        // Decides which day an update belongs to in the growth graph.
+        'school_timezone' => env('SIS_SCHOOL_TIMEZONE', 'Africa/Addis_Ababa'),
     ],
 
     'tenants' => [
