@@ -1,137 +1,117 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp, BookOpen, Printer } from 'lucide-react';
+import BandLegend from '../components/BandLegend';
+import BarList from '../components/charts/BarList';
+import ChartCard from '../components/charts/ChartCard';
+import ColumnChart from '../components/charts/ColumnChart';
+import GradeDetailModal from '../components/GradeDetailModal';
 import InlineStateMessage from '../components/InlineStateMessage';
-import { apiFetch } from '../lib/api';
+import ProgressRing from '../components/ProgressRing';
+import { DashboardSkeleton } from '../components/Skeleton';
+import StatTile from '../components/StatTile';
+import WelcomeBanner from '../components/WelcomeBanner';
+import { apiJson } from '../lib/api';
+import { bandOf, formatPercent, spread, summarize } from '../lib/grades';
+import { SIS_NAV } from '../lib/nav';
 import { MSG } from '../userMessages';
 
 const StudentDashboard = ({ moodleUserId, studentName }) => {
-  const [grades, setGrades] = useState([]);
-  const [incomplete, setIncomplete] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(!!moodleUserId);
   const [error, setError] = useState(null);
+  const [openCourse, setOpenCourse] = useState(null);
 
   useEffect(() => {
-    if (!moodleUserId) return;
+    if (!moodleUserId) return undefined;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    apiFetch(`/api/moodle/site-students/${moodleUserId}/grades`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(res)))
-      .then((data) => {
-        if (cancelled) return;
-        setGrades(data.grades || []);
-        setIncomplete(data.incomplete === true);
-      })
-      .catch(() => {
-        if (!cancelled) setError(MSG.LOAD_GRADE_OVERVIEW);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    apiJson(`/api/moodle/site-students/${moodleUserId}/grades`)
+      .then((data) => !cancelled && setReport(data))
+      .catch(() => !cancelled && setError(MSG.LOAD_GRADE_OVERVIEW))
+      .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
   }, [moodleUserId]);
 
-  // Courses without a grade yet are left out, not counted as 0%.
-  const graded = grades.filter((g) => g.course_total_percentage != null);
-  const percentages = graded.map((g) => Number(g.course_total_percentage));
-  const avg = percentages.length ? percentages.reduce((a, b) => a + b, 0) / percentages.length : null;
-  const best = percentages.length ? Math.max(...percentages) : null;
-  const lowest = percentages.length ? Math.min(...percentages) : null;
-  const coursesWithPct = graded
-    .map((g) => {
-      const pct = Number(g.course_total_percentage);
-      return {
-        course: g.course_name || `Course ${g.course_id || ''}`,
-        pct: Math.max(0, Math.min(100, pct)),
-      };
-    })
-    .sort((a, b) => b.pct - a.pct);
-  const topCourses = coursesWithPct.slice(0, 6);
-  const bandBuckets = [
-    { label: '90-100', min: 90, max: 100, inclusiveMax: true, color: 'bg-emerald-500' },
-    { label: '80-89', min: 80, max: 90, color: 'bg-green-500' },
-    { label: '70-79', min: 70, max: 80, color: 'bg-blue-500' },
-    { label: '60-69', min: 60, max: 70, color: 'bg-amber-500' },
-    { label: '0-59', min: 0, max: 60, color: 'bg-rose-500' },
-  ].map((b) => ({
-    ...b,
-    count: percentages.filter((p) => p >= b.min && (b.inclusiveMax ? p <= b.max : p < b.max)).length,
+  const closeCourse = React.useCallback(() => setOpenCourse(null), []);
+
+  // Courses without a grade yet are left out of the average, not counted as 0%.
+  const { rows, graded, average } = useMemo(() => summarize(report?.grades || []), [report]);
+  const bars = (courses) => courses.map((course, index) => ({
+    key: course.course_id ?? index,
+    label: course.name,
+    value: course.percent,
+    text: formatPercent(course.percent),
+    bar: bandOf(course.percent).bar,
+    onClick: course.course_id ? () => setOpenCourse({ course_id: course.course_id, course_name: course.name }) : undefined,
   }));
-  const maxBand = Math.max(1, ...bandBuckets.map((b) => b.count));
+  const toWorkOn = graded.filter((c) => c.percent < 70).slice(-3).reverse();
+  const waiting = rows.length - graded.length;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-gray-900">Hello, {studentName || 'student'}</h2>
-        <p className="text-gray-600 mt-1">{loading ? 'Loading your latest grades…' : 'Your grades across all your courses.'}</p>
-      </div>
-      {error && <p className="text-red-600 bg-red-50 p-3 rounded-xl border border-red-100 text-sm">{error}</p>}
-      {incomplete && <InlineStateMessage type="warning">{MSG.GRADES_INCOMPLETE}</InlineStateMessage>}
-      <>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
-            <p className="text-xs text-gray-500 font-semibold">My courses</p>
-            <p className="mt-2 text-2xl font-black text-gray-900">{grades.length}</p>
+    <div className="mx-auto max-w-6xl space-y-6">
+      <WelcomeBanner
+        title={`Hello, ${studentName || 'student'}`}
+        action={graded.length > 0 && (
+          <Link
+            to={`/${SIS_NAV.moodle.path}`}
+            className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-night hover:bg-indigo-100 focus-visible:outline-white"
+          >
+            <Printer size={16} aria-hidden="true" />
+            Print my report card
+          </Link>
+        )}
+      >
+        <p role="status">{loading ? 'Loading your latest grades…' : 'Your grades across all your courses.'}</p>
+      </WelcomeBanner>
+
+      {error && <InlineStateMessage type="error">{error}</InlineStateMessage>}
+      {report?.incomplete && <InlineStateMessage type="warning">{MSG.GRADES_INCOMPLETE}</InlineStateMessage>}
+      {loading && <DashboardSkeleton label="Loading your grades…" />}
+
+      {!loading && report && graded.length === 0 && (
+        <InlineStateMessage>
+          {rows.length === 0 ? 'You have no courses with grades yet.' : `None of your ${rows.length} courses has a grade yet.`} Your average and graphs appear here after your first grade.
+        </InlineStateMessage>
+      )}
+
+      {!loading && graded.length > 0 && (
+        <>
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)]">
+            <div className="card flex items-center p-5"><ProgressRing percent={average} label="My average" size={128} /></div>
+            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <StatTile icon={BookOpen} label="My courses" value={rows.length} note={waiting > 0 ? `${waiting} without a grade yet` : 'All have a grade'} />
+              <StatTile icon={ArrowUp} label="Best course" value={formatPercent(graded[0].percent)} note={graded[0].name} />
+              <StatTile icon={ArrowDown} label="Lowest course" value={formatPercent(graded[graded.length - 1].percent)} note={graded[graded.length - 1].name} />
+            </dl>
           </div>
-          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
-            <p className="text-xs text-gray-500 font-semibold">My average</p>
-            <p className="mt-2 text-2xl font-black text-emerald-600">{avg == null ? '—' : `${avg.toFixed(1)}%`}</p>
+
+          <ChartCard title="Every course" note="Select a course to see each grade in it.">
+            <BandLegend />
+            <div className="mt-4"><BarList items={bars(graded)} max={100} /></div>
+          </ChartCard>
+
+          <div className="grid items-start gap-6 lg:grid-cols-3">
+            <ChartCard title="My strongest courses"><BarList items={bars(graded.slice(0, 3))} max={100} stacked /></ChartCard>
+            <ChartCard title="Worth some extra work">
+              {toWorkOn.length > 0
+                ? <BarList items={bars(toWorkOn)} max={100} stacked />
+                : <p className="text-sm text-muted">Every graded course is at 70% or above. Keep going.</p>}
+            </ChartCard>
+            <ChartCard title="How my grades spread" note="Number of courses in each range.">
+              <ColumnChart
+                unit="courses" height="h-28"
+                items={spread(graded.map((c) => c.percent)).map((r) => ({ key: r.min, label: r.min === 0 ? '<50' : `${r.min}+`, name: r.label, value: r.count }))}
+              />
+            </ChartCard>
           </div>
-          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
-            <p className="text-xs text-gray-500 font-semibold">Best course</p>
-            <p className="mt-2 text-2xl font-black text-indigo-600">{best == null ? '—' : `${best.toFixed(1)}%`}</p>
-          </div>
-          <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
-            <p className="text-xs text-gray-500 font-semibold">Lowest course</p>
-            <p className="mt-2 text-2xl font-black text-amber-600">{lowest == null ? '—' : `${lowest.toFixed(1)}%`}</p>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-            <h4 className="text-sm font-bold text-gray-900 mb-4">Top course performance</h4>
-            {topCourses.length === 0 ? (
-              <p className="text-sm text-gray-500">No grade percentages available yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {topCourses.map((item) => (
-                  <div key={item.course} className="flex items-center gap-3 text-xs">
-                    <div className="w-36 truncate text-gray-700 font-medium">{item.course}</div>
-                    <div className="flex-1 h-3 rounded-full bg-indigo-50 overflow-hidden">
-                      <div
-                        className="h-3 rounded-full bg-indigo-500 transition-all duration-500"
-                        style={{ width: `${item.pct}%` }}
-                      />
-                    </div>
-                    <div className="w-10 text-right font-semibold text-indigo-700">{item.pct.toFixed(0)}%</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-            <h4 className="text-sm font-bold text-gray-900 mb-4">Grade distribution</h4>
-            {percentages.length === 0 ? (
-              <p className="text-sm text-gray-500">No graded courses available yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {bandBuckets.map((b) => (
-                  <div key={b.label} className="flex items-center gap-3 text-xs">
-                    <div className="w-14 text-gray-600 font-semibold">{b.label}</div>
-                    <div className="flex-1 h-3 rounded-full bg-gray-100 overflow-hidden">
-                      <div
-                        className={`h-3 rounded-full ${b.color} transition-all duration-500`}
-                        style={{ width: `${(b.count / maxBand) * 100}%` }}
-                      />
-                    </div>
-                    <div className="w-6 text-right font-semibold text-gray-700">{b.count}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </>
+        </>
+      )}
+
+      {openCourse && <GradeDetailModal studentId={moodleUserId} course={openCourse} onClose={closeCourse} />}
     </div>
   );
 };
