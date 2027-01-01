@@ -5,6 +5,7 @@ export const SIS_TENANT_KEY = 'sis_tenant';
 export const SIS_ACTIVE_ROLE_KEY = 'sis_active_role';
 export const SIS_LAST_ACTIVITY_KEY = 'sis_last_activity_at';
 const SIS_SESSION_EXPIRES_KEY = 'sis_session_expires_at';
+const SIS_LAST_SITE_KEY = 'sis_last_site';
 const SIS_IDLE_MINUTES_KEY = 'sis_idle_timeout_minutes';
 const DEFAULT_IDLE_MINUTES = 360;
 export const SIS_ALLOWED_ROLES = ['admin', 'student'];
@@ -13,6 +14,13 @@ const LMS_NAME_FALLBACK = {
   ecamel: 'DNEC ECAMEL LMS',
   etss: 'DNEC ETSS LMS',
 };
+
+/** Shown on the login page until the server has sent its own list. */
+export const KNOWN_SITES = Object.entries(LMS_NAME_FALLBACK).map(([id, label]) => ({ id, label }));
+
+/** The site someone last signed in to. It stays after logging out, so they need not pick it again. */
+export const readLastSite = () => window.localStorage.getItem(SIS_LAST_SITE_KEY) || KNOWN_SITES[0].id;
+export const rememberLastSite = (id) => window.localStorage.setItem(SIS_LAST_SITE_KEY, id);
 
 export function resolveLmsName(tenantId, tenantLabel) {
   if (tenantLabel && String(tenantLabel).trim()) {
