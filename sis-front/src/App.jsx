@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import InlineStateMessage from './components/InlineStateMessage';
+import ProfileMenu from './components/ProfileMenu';
 import Sidebar from './components/Sidebar';
+import { DashboardSkeleton } from './components/Skeleton';
 import StudentSearch from './components/StudentSearch';
 import { apiFetch } from './lib/api';
 import { LEGACY_ROUTE_REDIRECT, PATH_TO_TAB, SIS_NAV } from './lib/nav';
@@ -64,6 +66,11 @@ const App = () => {
       applyAuthFromPayload(session, { setCurrentUser, setLmsName, setUserRole });
     }
     setIsLoggedIn(true);
+  }, []);
+
+  const changeRole = React.useCallback((role) => {
+    window.localStorage.setItem(SIS_ACTIVE_ROLE_KEY, role);
+    setUserRole(role);
   }, []);
 
   const handleLogout = React.useCallback((reason) => {
@@ -173,17 +180,17 @@ const App = () => {
           <button type="button" onClick={() => setStartFailed(false)} className="font-semibold underline">try again</button>.
         </InlineStateMessage>
       ) : (
-        <InlineStateMessage>Loading…</InlineStateMessage>
+        <DashboardSkeleton />
       );
     }
     if (!isAdmin) {
       const me = { moodleUserId: currentUser.moodle_user_id, studentName: currentUser.name };
       if (activeTab === 'curriculum') return <StudentBrowseGrades {...me} />;
-      if (activeTab === 'moodle') return <GradeReports lockedMoodleUserId={me.moodleUserId ?? ''} />;
+      if (activeTab === 'moodle') return <GradeReports lockedMoodleUserId={me.moodleUserId ?? ''} ownName={me.studentName} ownAccount={currentUser.email} site={lmsName} />;
       return <StudentDashboard {...me} />;
     }
     if (activeTab === 'curriculum') return <BrowseGrades />;
-    if (activeTab === 'moodle') return <GradeReports />;
+    if (activeTab === 'moodle') return <GradeReports site={lmsName} />;
     return <AdminDashboard />;
   };
 
@@ -213,15 +220,12 @@ const App = () => {
 
   return (
     <SchoolDataProvider enabled={isAdmin && !!currentUser} lmsName={lmsName} key={currentUser?.id ?? 'none'}>
-    <div className="min-h-screen bg-gray-50 flex text-slate-900 font-sans">
+    <div className="flex min-h-screen bg-page font-sans text-ink">
       {/* Desktop sidebar */}
-      <div className="hidden lg:flex lg:flex-col lg:w-64 lg:h-screen lg:sticky lg:top-0 bg-indigo-950 text-white shrink-0">
+      <div className="hidden lg:flex lg:flex-col lg:w-64 lg:h-screen lg:sticky lg:top-0 bg-night text-white shrink-0">
         <Sidebar
           menuItems={menuItems}
-          userRole={userRole}
-          currentUser={currentUser}
-          setUserRole={setUserRole}
-          handleLogout={handleLogout}
+          onLogout={() => handleLogout()}
         />
       </div>
 
@@ -234,12 +238,12 @@ const App = () => {
             aria-label="Close menu"
             onClick={closeSidebar}
           />
-          <div className="absolute inset-y-0 left-0 w-64 max-w-[85vw] bg-indigo-950 text-white flex flex-col shadow-xl">
-            <div className="flex justify-end p-2 border-b border-indigo-900">
+          <div className="absolute inset-y-0 left-0 w-64 max-w-[85vw] bg-night text-white flex flex-col shadow-xl">
+            <div className="flex justify-end p-2 pb-0">
               <button
                 type="button"
                 onClick={closeSidebar}
-                className="p-2 text-indigo-300 hover:text-white rounded-lg hover:bg-indigo-900"
+                className="rounded-lg p-2 text-indigo-200 hover:bg-white/10 hover:text-white"
                 aria-label="Close menu"
               >
                 <X size={22} />
@@ -247,10 +251,7 @@ const App = () => {
             </div>
             <Sidebar
               menuItems={menuItems}
-              userRole={userRole}
-              currentUser={currentUser}
-              setUserRole={setUserRole}
-              handleLogout={handleLogout}
+              onLogout={() => handleLogout()}
               onNavigate={closeSidebar}
             />
           </div>
@@ -259,17 +260,17 @@ const App = () => {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-h-screen min-w-0">
-        <header className="h-14 sm:h-16 bg-white border-b flex items-center justify-between px-4 sm:px-6 lg:px-8 shrink-0 gap-3">
+        <header className="h-14 sm:h-16 bg-surface border-b border-line flex items-center justify-between px-4 sm:px-6 lg:px-8 shrink-0 gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-gray-600 hover:bg-gray-100 rounded-lg shrink-0"
+              className="lg:hidden p-2 -ml-2 text-muted hover:bg-sunken rounded-lg shrink-0"
               aria-label="Open menu"
             >
               <Menu size={22} />
             </button>
-            <span className={`text-gray-900 font-semibold truncate ${showStudentSearch ? 'hidden sm:inline' : ''}`}>{activeMenuLabel}</span>
+            <span className={`truncate font-semibold text-ink ${showStudentSearch ? 'hidden sm:inline' : ''}`}>{activeMenuLabel}</span>
           </div>
           {showStudentSearch && (
             <StudentSearch
@@ -277,7 +278,7 @@ const App = () => {
               onSelect={(student) => navigate(`/${SIS_NAV.moodle.path}?student=${student.id}`)}
             />
           )}
-          <p className="hidden md:block text-sm text-gray-600 truncate max-w-[180px] shrink-0">{currentUser?.name}</p>
+          <ProfileMenu user={currentUser} role={userRole} onRoleChange={changeRole} onLogout={() => handleLogout()} />
         </header>
 
         <main className="p-4 md:p-8 overflow-y-auto flex-1 min-h-0">
