@@ -1,13 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
+import Avatar from '../components/Avatar';
+import BandLegend from '../components/BandLegend';
+import BarList from '../components/charts/BarList';
+import ChartCard from '../components/charts/ChartCard';
+import ColumnChart from '../components/charts/ColumnChart';
 import GradeDetailModal from '../components/GradeDetailModal';
 import InlineStateMessage from '../components/InlineStateMessage';
+import { SkeletonRows } from '../components/Skeleton';
+import StatTile from '../components/StatTile';
 import { apiFetch } from '../lib/api';
 import { downloadCsv } from '../lib/csv';
 import { sortGradeLevels } from '../lib/gradeLevels';
+import { PASS_MARK, average, bandOf, formatPercent, passRate, spread } from '../lib/grades';
 import { SIS_NAV } from '../lib/nav';
 import { MSG, messageForHttpStatus } from '../userMessages';
+
+const courseLabel = (course) => course.fullname || course.shortname || `Course ${course.id}`;
+const csvRow = (s) => ({
+  Name: s.fullname ?? '',
+  Email: s.email ?? '',
+  'Course Total %': s.course_total_percentage != null ? s.course_total_percentage : '',
+});
 
 const BrowseGrades = () => {
   const [loadingCats, setLoadingCats] = useState(false);
@@ -80,6 +95,9 @@ const BrowseGrades = () => {
         if (!alive) return;
         const list = Array.isArray(data.courses) ? data.courses : [];
         setMoodleCourses(list);
+        // The address can name a course too, for example from the dashboard or after a reload.
+        const wanted = list.find((c) => String(c.id) === searchParams.get('course'));
+        if (wanted) loadCourseStudents(wanted);
       })
       .catch((res) =>
         alive &&
@@ -125,6 +143,11 @@ const BrowseGrades = () => {
     }
   };
 
+  const selectCourse = (course) => {
+    setSearchParams({ grade: selectedCategoryId, course: course.id }, { replace: true });
+    loadCourseStudents(course);
+  };
+
   const handleViewStudentGrades = (studentRow) => {
     if (!selectedCourse?.id) return;
     if (!studentRow?.moodle_user_id) return;
@@ -132,7 +155,7 @@ const BrowseGrades = () => {
     const courseForModal = {
       student_id: studentRow.moodle_user_id,
       course_id: selectedCourse.id,
-      course_name: selectedCourse.fullname || selectedCourse.shortname || `Course ${selectedCourse.id}`,
+      course_name: courseLabel(selectedCourse),
       student_name: studentRow.fullname || studentRow.email || `Student ${studentRow.moodle_user_id}`,
     };
 
@@ -200,535 +223,277 @@ const BrowseGrades = () => {
     if (studentsPage > studentsTotalPages) setStudentsPage(studentsTotalPages);
   }, [studentsPage, studentsTotalPages]);
 
-  const nonNullStudents = React.useMemo(
-    () => courseStudents.filter((s) => s.course_total_percentage != null),
+  /** Students with a grade, best first. The others are left out of every figure, not counted as 0%. */
+  const graded = React.useMemo(
+    () => courseStudents
+      .filter((s) => s.course_total_percentage != null)
+      .sort((a, b) => b.course_total_percentage - a.course_total_percentage),
     [courseStudents]
   );
+  const percents = React.useMemo(() => graded.map((s) => Number(s.course_total_percentage)), [graded]);
   const studentCount = courseStudents.length;
-  const avgPct = React.useMemo(() => {
-    if (nonNullStudents.length === 0) return null;
-    return nonNullStudents.reduce((sum, s) => sum + (s.course_total_percentage || 0), 0) / nonNullStudents.length;
-  }, [nonNullStudents]);
-  const minPct = React.useMemo(() => {
-    if (nonNullStudents.length === 0) return null;
-    return nonNullStudents.reduce(
-      (min, s) =>
-        s.course_total_percentage != null && s.course_total_percentage < min
-          ? s.course_total_percentage
-          : min,
-      nonNullStudents[0].course_total_percentage
-    );
-  }, [nonNullStudents]);
-  const maxPct = React.useMemo(() => {
-    if (nonNullStudents.length === 0) return null;
-    return nonNullStudents.reduce(
-      (max, s) =>
-        s.course_total_percentage != null && s.course_total_percentage > max
-          ? s.course_total_percentage
-          : max,
-      nonNullStudents[0].course_total_percentage
-    );
-  }, [nonNullStudents]);
+  const avgPct = average(percents);
+  const passed = percents.filter((p) => p >= PASS_MARK).length;
+  const needSupport = graded.slice(passed).reverse(); // lowest first
 
-  const bucketsConfig = [
-    { id: '0-50', label: '0–50', min: 0, max: 50 },
-    { id: '50-60', label: '50–60', min: 50, max: 60 },
-    { id: '60-70', label: '60–70', min: 60, max: 70 },
-    { id: '70-80', label: '70–80', min: 70, max: 80 },
-    { id: '80-90', label: '80–90', min: 80, max: 90 },
-    { id: '90-100', label: '90–100', min: 90, max: 101 },
-  ];
+  const exportStudents = (students, suffix) =>
+    downloadCsv(`course-${selectedCourse.id}-${suffix}.csv`, students.map(csvRow));
 
-  const bucketCounts = React.useMemo(() => {
-    return bucketsConfig.map((bucket) => {
-      const count = nonNullStudents.filter((s) => {
-        const p = s.course_total_percentage;
-        return p != null && p >= bucket.min && p < bucket.max;
-      }).length;
-      return { ...bucket, count };
-    });
-  }, [nonNullStudents]);
-
-  const maxBucketCount = React.useMemo(
-    () => bucketCounts.reduce((m, b) => (b.count > m ? b.count : m), 0) || 1,
-    [bucketCounts]
-  );
-
-  const globalLeaderboard = React.useMemo(
-    () => [...nonNullStudents].sort((a, b) => b.course_total_percentage - a.course_total_percentage),
-    [nonNullStudents]
-  );
-  const top3 = React.useMemo(() => globalLeaderboard.slice(0, 3), [globalLeaderboard]);
-  const lowest3 = React.useMemo(() => [...globalLeaderboard].slice(-3).reverse(), [globalLeaderboard]);
+  const studentBars = (students, numbered = false) => students.map((s, i) => {
+    const percent = s.course_total_percentage;
+    return {
+      key: s.moodle_user_id,
+      label: (
+        <>
+          {numbered ? `${i + 1}. ${s.fullname}` : s.fullname}
+          {s.email && <span className="block truncate text-xs text-muted">{s.email}</span>}
+        </>
+      ),
+      value: percent ?? 0,
+      text: percent != null ? formatPercent(Number(percent)) : 'No grade',
+      bar: percent != null ? bandOf(percent).bar : undefined,
+      onClick: () => handleViewStudentGrades(s),
+    };
+  });
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-7xl space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h3 className="text-xl font-bold text-gray-900">{SIS_NAV.curriculum.label}</h3>
-          <p className="text-sm text-gray-500">Grade level → course → students and grades</p>
+          <h2 className="text-2xl font-bold text-ink">{SIS_NAV.curriculum.label}</h2>
+          <p className="text-muted">Choose a grade level, then a course, to see its students and grades.</p>
         </div>
-        <button
-          onClick={toggleCompare}
-          className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all w-full sm:w-auto ${
-            compareMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
-          }`}
-        >
-          {compareMode ? 'Compare: ON' : 'Compare students'}
+        <button type="button" onClick={toggleCompare} aria-pressed={compareMode} className={compareMode ? 'btn-primary' : 'btn'}>
+          {compareMode ? 'Stop comparing' : 'Compare students'}
         </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 lg:col-span-3">
-          <div className="flex items-center justify-between mb-3">
-            <h4 className="font-bold text-gray-800">1. Choose a grade level</h4>
-            {loadingCats && <span className="text-xs text-gray-400">Loading…</span>}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-4">
+          <div className="card p-5">
+            <label htmlFor="browse-level" className="mb-3 block font-bold text-ink">1. Choose a grade level</label>
+            {catError ? (
+              <InlineStateMessage type="error">{catError}</InlineStateMessage>
+            ) : (
+              <select
+                id="browse-level"
+                value={selectedCategoryId}
+                onChange={(e) => setSelectedCategoryId(e.target.value)}
+                disabled={loadingCats}
+                className="field !py-3"
+              >
+                <option value="">{loadingCats ? 'Loading…' : 'Select a grade level'}</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            )}
           </div>
-          {catError ? (
-            <InlineStateMessage type="error">{catError}</InlineStateMessage>
-          ) : (
-            <select
-              value={selectedCategoryId}
-              onChange={(e) => setSelectedCategoryId(e.target.value)}
-              className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm"
-            >
-              <option value="">— Select —</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          )}
+
+          <div className="card p-5">
+            <h3 className="mb-3 font-bold text-ink">2. Choose a course</h3>
+            {!selectedCategoryId ? (
+              <p className="text-sm text-muted">{MSG.VALIDATION_PICK_GRADE}</p>
+            ) : courseError ? (
+              <InlineStateMessage type="error">{courseError}</InlineStateMessage>
+            ) : loadingCourses ? (
+              <SkeletonRows rows={5} label="Loading courses…" />
+            ) : moodleCourses.length === 0 ? (
+              <p className="text-sm text-muted">No courses found in this category.</p>
+            ) : (
+              <ul className="-mx-2 max-h-[22rem] space-y-1 overflow-y-auto px-2 lg:max-h-[55vh]">
+                {moodleCourses.map((c) => {
+                  const selected = selectedCourse?.id === c.id;
+                  return (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        aria-current={selected ? 'true' : undefined}
+                        onClick={() => selectCourse(c)}
+                        className={`w-full rounded-xl px-4 py-2.5 text-left ${selected ? 'bg-accent text-white' : 'text-ink hover:bg-sunken'}`}
+                      >
+                        <span className="block text-sm font-semibold">{courseLabel(c)}</span>
+                        {typeof c.student_count === 'number' && (
+                          <span className={`block text-xs ${selected ? 'text-white' : 'text-muted'}`}>
+                            {c.student_count === 1 ? '1 student' : `${c.student_count} students`}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 lg:col-span-3">
-          <div className="flex items-center justify-between mb-3">
-            <h4 className="font-bold text-gray-800">2. Choose a course</h4>
-            {loadingCourses && <span className="text-xs text-gray-400">Loading…</span>}
-          </div>
-          {!selectedCategoryId ? (
-            <InlineStateMessage>{MSG.VALIDATION_PICK_GRADE}</InlineStateMessage>
-          ) : courseError ? (
-            <InlineStateMessage type="error">{courseError}</InlineStateMessage>
-          ) : loadingCourses ? (
-            <InlineStateMessage>Loading courses…</InlineStateMessage>
-          ) : moodleCourses.length === 0 ? (
-            <InlineStateMessage>No courses found in this category.</InlineStateMessage>
-          ) : (
-            <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
-              {moodleCourses.map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => loadCourseStudents(c)}
-                  className={`w-full text-left px-4 py-3 rounded-xl border transition-all ${
-                    selectedCourse?.id === c.id
-                      ? 'border-indigo-300 bg-indigo-50'
-                      : 'border-gray-100 hover:border-gray-200 hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="text-sm font-bold text-gray-900">{c.fullname || c.shortname || `Course ${c.id}`}</div>
-                  {typeof c.student_count === 'number' && (
-                    <div className="text-xs text-gray-500">
-                      {c.student_count === 1 ? '1 student' : `${c.student_count} students`}
-                    </div>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 min-w-0 overflow-hidden lg:col-span-6">
-          <div className="space-y-4 mb-4">
-            <div className="min-w-0">
-              <h4 className="font-bold text-gray-800 text-sm sm:text-base">3. Students and grades</h4>
-              {selectedCourse && (
-                <>
-                  <p className="mt-1.5 text-sm font-semibold text-gray-800 break-words leading-snug">
-                    {selectedCourse.fullname || selectedCourse.shortname || `Course ${selectedCourse.id}`}
-                  </p>
-                  <dl className="mt-2 flex flex-wrap gap-2">
-                    <div className="rounded-lg bg-gray-50 border border-gray-100 px-2.5 py-1 text-xs text-gray-600">
-                      <dt className="sr-only">Students</dt>
-                      <dd>
-                        <span className="font-semibold text-gray-800">{studentCount}</span> students
-                      </dd>
-                    </div>
-                    {avgPct != null && (
-                      <div className="rounded-lg bg-gray-50 border border-gray-100 px-2.5 py-1 text-xs text-gray-600">
-                        <dt className="sr-only">Course average</dt>
-                        <dd>
-                          Avg <span className="font-semibold text-gray-800">{avgPct.toFixed(1)}%</span>
-                        </dd>
-                      </div>
-                    )}
-                    {maxPct != null && (
-                      <div className="rounded-lg bg-gray-50 border border-gray-100 px-2.5 py-1 text-xs text-gray-600">
-                        <dt className="sr-only">Highest</dt>
-                        <dd>
-                          High <span className="font-semibold text-gray-800">{maxPct.toFixed(1)}%</span>
-                        </dd>
-                      </div>
-                    )}
-                    {minPct != null && (
-                      <div className="rounded-lg bg-gray-50 border border-gray-100 px-2.5 py-1 text-xs text-gray-600">
-                        <dt className="sr-only">Lowest</dt>
-                        <dd>
-                          Low <span className="font-semibold text-gray-800">{minPct.toFixed(1)}%</span>
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                </>
-              )}
-            </div>
-            {selectedCourse && (
-              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center w-full min-w-0">
+        <div className="card min-w-0 p-5 lg:col-span-8">
+          <h3 className="font-bold text-ink">3. Students and grades</h3>
+          {selectedCourse && (
+            <>
+              <p className="mt-1 break-words text-lg font-semibold leading-snug text-ink">{courseLabel(selectedCourse)}</p>
+              <div className="my-4 flex flex-col gap-2 sm:flex-row">
                 <input
-                  type="text"
+                  type="search"
+                  aria-label="Search students in this course"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
                   placeholder="Search name or email"
-                  className="w-full min-w-0 sm:flex-1 sm:min-w-[12rem] px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-gray-50 focus:bg-white"
+                  className="field min-w-0 sm:flex-1"
                 />
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => loadCourseStudents(selectedCourse, { refresh: true })}
-                    disabled={loadingStudents}
-                    className="px-3 py-2 text-xs font-semibold text-gray-600 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg border border-gray-200 disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap"
-                    title="Refresh grades"
-                  >
-                    Refresh
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => loadCourseStudents(selectedCourse, { refresh: true })} disabled={loadingStudents} className="btn">
+                    <RefreshCw size={16} aria-hidden="true" className={loadingStudents ? 'animate-spin motion-reduce:animate-none' : ''} />
+                    Update
                   </button>
-                  {loadingStudents && <span className="text-xs text-gray-400 whitespace-nowrap">Loading…</span>}
-                  {courseStudents.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const courseName = selectedCourse.fullname || selectedCourse.shortname || `course-${selectedCourse.id}`;
-                        const rows = courseStudents.map((s) => ({
-                          Name: s.fullname ?? '',
-                          Email: s.email ?? '',
-                          'Course Total %': s.course_total_percentage != null ? s.course_total_percentage : '',
-                        }));
-                        downloadCsv(`course-${selectedCourse.id}-grades.csv`, rows);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg border border-indigo-200 whitespace-nowrap"
-                    >
-                      <Download size={14} className="shrink-0" />
-                      Export CSV
-                    </button>
-                  )}
+                  <button type="button" onClick={() => exportStudents(courseStudents, 'grades')} disabled={courseStudents.length === 0} className="btn">
+                    <Download size={16} aria-hidden="true" />
+                    Export CSV
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
+            </>
+          )}
           {!selectedCourse ? (
-            <InlineStateMessage>{MSG.VALIDATION_SELECT_COURSE}</InlineStateMessage>
+            <p className="mt-3 text-sm text-muted">{MSG.VALIDATION_SELECT_COURSE}</p>
           ) : studentError ? (
             <InlineStateMessage type="error">{studentError}</InlineStateMessage>
           ) : loadingStudents ? (
-            <InlineStateMessage>Loading students and grades. A large course can take about 10 seconds.</InlineStateMessage>
+            <>
+              <p className="mb-4 text-sm text-muted">Loading students and grades. A large course can take about 10 seconds.</p>
+              <SkeletonRows rows={7} label="" />
+            </>
           ) : courseStudents.length === 0 ? (
             <InlineStateMessage>{MSG.EMPTY_NO_STUDENTS_COURSE}</InlineStateMessage>
           ) : (
-            <div className="space-y-3 min-w-0">
+            <div className="min-w-0 space-y-3">
               {incomplete && <InlineStateMessage type="warning">{MSG.GRADES_INCOMPLETE}</InlineStateMessage>}
-              <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_auto] gap-2 items-center text-xs font-semibold text-gray-500 border-b pb-2 min-w-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-6 text-center shrink-0">#</span>
-                  <span className="min-w-0 truncate">Student Name</span>
-                </div>
-                <div className="flex items-center gap-3 shrink-0 justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-                    className="flex items-center gap-1 text-gray-500 hover:text-indigo-600 whitespace-nowrap"
-                  >
-                    <span>Course Total %</span>
-                    <span>{sortDir === 'desc' ? '↓' : '↑'}</span>
-                  </button>
-                  <span className="text-right whitespace-nowrap">Action</span>
-                </div>
+              <div className="flex items-center justify-between gap-3 border-b pb-2 text-sm font-semibold text-muted">
+                <span>Student</span>
+                <button
+                  type="button"
+                  onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                  className="hover:text-accent-text"
+                >
+                  Course total, {sortDir === 'desc' ? 'highest first ↓' : 'lowest first ↑'}
+                </button>
               </div>
-              <div className="space-y-1 max-h-[45vh] overflow-y-auto overflow-x-hidden pr-1 min-w-0">
-                {pagedSortedStudents.map((s, idx) => (
-                  <div
-                    key={`${s.moodle_user_id}-${idx}`}
-                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 py-2 border-b border-gray-100 last:border-0 hover:bg-gray-50 rounded-lg px-2"
-                  >
-                    <div className="flex-1 flex items-center gap-3 min-w-0">
-                      <span className="w-6 text-center text-xs font-mono text-gray-400 shrink-0">
-                        {(studentsPage - 1) * studentsPageSize + idx + 1}
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-semibold text-gray-900 truncate">
-                          {s.fullname}
-                        </div>
-                        <div className="text-xs text-gray-500 truncate">
-                          {s.email || MSG.STUDENT_ACCOUNT_FALLBACK}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+              {sortedStudents.length === 0 && <p className="text-sm text-muted">No student in this course matches. Check the spelling or try their email.</p>}
+              <ul className="-mx-2 max-h-[55vh] min-w-0 divide-y divide-line overflow-y-auto overflow-x-hidden px-2">
+                {pagedSortedStudents.map((s, index) => {
+                  const percent = s.course_total_percentage;
+                  return (
+                    <li key={s.moodle_user_id} className="flex items-center gap-3 py-2.5">
                       {compareMode && (
                         <input
                           type="checkbox"
+                          aria-label={`Compare ${s.fullname}`}
                           checked={!!compareSelected[s.moodle_user_id]}
                           onChange={() => toggleStudentSelect(s.moodle_user_id)}
-                          className="h-4 w-4 accent-indigo-600"
-                          title="Select for comparison"
+                          className="h-5 w-5 shrink-0 accent-[rgb(var(--accent))]"
                         />
                       )}
-                      <div className="text-sm font-bold text-gray-800 w-16 text-right">
-                        {s.course_total_percentage != null ? `${s.course_total_percentage}%` : '—'}
+                      <span className="hidden w-6 shrink-0 text-right text-xs tabular-nums text-muted sm:block">{(studentsPage - 1) * studentsPageSize + index + 1}</span>
+                      <Avatar name={s.fullname} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-ink">{s.fullname}</p>
+                        <p className="truncate text-xs text-muted">{s.email || MSG.STUDENT_ACCOUNT_FALLBACK}</p>
                       </div>
+                      <span className="hidden h-2 w-24 shrink-0 md:block" aria-hidden="true">
+                        {percent != null && (
+                          <span className={`block h-2 rounded-r ${bandOf(percent).bar}`} style={{ width: `${Math.max(2, Math.min(100, percent))}%` }} />
+                        )}
+                      </span>
+                      <span className={`w-16 shrink-0 text-right text-sm tabular-nums ${percent != null ? 'font-bold text-ink' : 'text-muted'}`}>
+                        {percent != null ? formatPercent(Number(percent)) : 'No grade'}
+                      </span>
                       <button
+                        type="button"
                         onClick={() => handleViewStudentGrades(s)}
-                        className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 whitespace-nowrap"
-                        title="View detailed grades"
+                        aria-label={`View grades of ${s.fullname}`}
+                        className="shrink-0 rounded text-sm font-semibold text-accent-text hover:underline"
                       >
-                        View grades
+                        View<span className="hidden sm:inline"> grades</span>
                       </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                    </li>
+                  );
+                })}
+              </ul>
               {sortedStudents.length > studentsPageSize && (
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between pt-2 min-w-0">
-                  <p className="text-xs text-gray-500 min-w-0">
-                    Showing {(studentsPage - 1) * studentsPageSize + 1} - {Math.min(studentsPage * studentsPageSize, sortedStudents.length)} of {sortedStudents.length}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-muted">
+                  <p>
+                    Showing {(studentsPage - 1) * studentsPageSize + 1} to {Math.min(studentsPage * studentsPageSize, sortedStudents.length)} of {sortedStudents.length} (page {studentsPage} of {studentsTotalPages})
                   </p>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setStudentsPage((p) => Math.max(1, p - 1))}
-                      disabled={studentsPage === 1}
-                      className="px-3 py-1.5 text-xs font-semibold text-gray-600 border border-gray-200 rounded-lg disabled:opacity-50"
-                    >
-                      Prev
-                    </button>
-                    <span className="text-xs text-gray-500">Page {studentsPage} / {studentsTotalPages}</span>
-                    <button
-                      type="button"
-                      onClick={() => setStudentsPage((p) => Math.min(studentsTotalPages, p + 1))}
-                      disabled={studentsPage === studentsTotalPages}
-                      className="px-3 py-1.5 text-xs font-semibold text-gray-600 border border-gray-200 rounded-lg disabled:opacity-50"
-                    >
-                      Next
-                    </button>
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={() => setStudentsPage((p) => Math.max(1, p - 1))} disabled={studentsPage === 1} className="btn !py-1.5">Previous</button>
+                    <button type="button" onClick={() => setStudentsPage((p) => Math.min(studentsTotalPages, p + 1))} disabled={studentsPage === studentsTotalPages} className="btn !py-1.5">Next</button>
                   </div>
                 </div>
               )}
             </div>
           )}
-          <p className="mt-3 text-xs text-gray-400">
-            This list shows students enrolled in this course.
-            {studentsFetchedAt ? ` Last updated: ${new Date(studentsFetchedAt).toLocaleString()}.` : ''}
-          </p>
+          {studentsFetchedAt && (
+            <p className="mt-3 text-xs text-muted">Last updated {new Date(studentsFetchedAt).toLocaleString()}</p>
+          )}
         </div>
       </div>
 
       {selectedCourse && !loadingStudents && courseStudents.length > 0 && (
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 mb-6">
-            <div className="bg-indigo-50 border border-indigo-100 rounded-2xl p-4">
-              <p className="text-xs font-semibold text-indigo-500">Students</p>
-              <p className="text-2xl font-bold text-indigo-900 mt-1">{studentCount}</p>
-            </div>
-            <div className="bg-blue-50 border border-blue-100 rounded-2xl p-4">
-              <p className="text-xs font-semibold text-blue-500">Course average</p>
-              <p className="text-2xl font-bold text-blue-900 mt-1">
-                {avgPct != null ? `${avgPct.toFixed(1)}%` : '—'}
-              </p>
-            </div>
-            <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-4">
-              <p className="text-xs font-semibold text-emerald-500">Highest grade</p>
-              <p className="text-2xl font-bold text-emerald-900 mt-1">
-                {maxPct != null ? `${maxPct.toFixed(1)}%` : '—'}
-              </p>
-            </div>
-            <div className="bg-rose-50 border border-rose-100 rounded-2xl p-4">
-              <p className="text-xs font-semibold text-rose-500">Lowest grade</p>
-              <p className="text-2xl font-bold text-rose-900 mt-1">
-                {minPct != null ? `${minPct.toFixed(1)}%` : '—'}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2">
-              <h5 className="text-xs font-bold text-gray-500 mb-3">
-                Grade distribution
-              </h5>
-              <div className="space-y-2">
-                {bucketCounts.map((bucket) => {
-                  const width =
-                    (bucket.count / maxBucketCount) * 100;
-                  return (
-                    <div key={bucket.id} className="flex items-center gap-3 text-xs">
-                      <div className="w-16 text-gray-500">{bucket.label}</div>
-                      <div className="flex-1 h-3 rounded-full bg-gray-100 overflow-hidden">
-                        <div
-                          className="h-3 rounded-full bg-indigo-500"
-                          style={{ width: `${width}%` }}
-                        />
-                      </div>
-                      <div className="w-6 text-right text-gray-700 font-semibold">
-                        {bucket.count}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <h5 className="text-xs font-bold text-gray-500 mb-2">
-                  Top 3 students
-                </h5>
-                {top3.length === 0 ? (
-                  <p className="text-xs text-gray-500">No graded students yet.</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {top3.map((s, idx) => (
-                      <li
-                        key={s.moodle_user_id || idx}
-                        className="flex items-center justify-between text-xs bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2"
-                      >
-                        <span className="truncate mr-2">{s.fullname}</span>
-                        <span className="font-bold text-emerald-700">
-                          {s.course_total_percentage != null
-                            ? `${s.course_total_percentage}%`
-                            : '—'}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div>
-                <h5 className="text-xs font-bold text-gray-500 mb-2">
-                  Needs attention (lowest 3)
-                </h5>
-                {lowest3.length === 0 ? (
-                  <p className="text-xs text-gray-500">No graded students yet.</p>
-                ) : (
-                  <ul className="space-y-1">
-                    {lowest3.map((s, idx) => (
-                      <li
-                        key={s.moodle_user_id || idx}
-                        className="flex items-center justify-between text-xs bg-rose-50 border border-rose-100 rounded-xl px-3 py-2"
-                      >
-                        <span className="truncate mr-2">{s.fullname}</span>
-                        <span className="font-bold text-rose-700">
-                          {s.course_total_percentage != null
-                            ? `${s.course_total_percentage}%`
-                            : '—'}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          </div>
-
+        <>
           {compareMode && (
-            <div className="mt-8 border-t pt-6">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h4 className="text-sm font-bold text-gray-900">Comparison (selected only)</h4>
-                  <p className="text-xs text-gray-500">
-                    {selectedCourse.fullname || selectedCourse.shortname || `Course ${selectedCourse.id}`}{' '}
-                    • selected {selectedForCompare.length}
-                  </p>
-                </div>
-              </div>
+            <ChartCard title="Comparison" note={`Chosen students in ${courseLabel(selectedCourse)}, highest first.`}>
+              {leaderboard.length === 0
+                ? <p className="text-sm text-muted">Tick some students in the list above to compare them.</p>
+                : <BarList items={studentBars(leaderboard, true)} max={100} />}
+            </ChartCard>
+          )}
 
-              {selectedForCompare.length === 0 ? (
-                <p className="text-sm text-gray-500">
-                  Select some students using the checkboxes in the list above.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div>
-                    <h5 className="text-xs font-bold text-gray-500 mb-3">
-                      Leaderboard (by %)
-                    </h5>
-                    <div className="divide-y border rounded-2xl overflow-hidden">
-                      {leaderboard.map((s, i) => (
-                        <div
-                          key={s.moodle_user_id}
-                          className="flex items-center justify-between px-4 py-3 bg-white"
-                        >
-                          <div className="min-w-0 pr-4">
-                            <div className="text-sm font-bold text-gray-900 truncate">
-                              {i + 1}. {s.fullname}
-                            </div>
-                            <div className="text-xs text-gray-500 truncate">
-                              {s.email || MSG.STUDENT_ACCOUNT_FALLBACK}
-                            </div>
-                          </div>
-                          <div className="text-sm font-extrabold text-indigo-700">
-                            {s.course_total_percentage != null
-                              ? `${s.course_total_percentage}%`
-                              : '—'}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+          <dl className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+            <StatTile label="Students" value={studentCount} note={graded.length < studentCount ? `${studentCount - graded.length} without a grade` : 'All have a grade'} />
+            <StatTile label="Course average" value={avgPct === null ? 'None yet' : formatPercent(avgPct)} />
+            <StatTile
+              label="Pass rate"
+              value={graded.length ? `${passRate(passed, graded.length)}%` : 'None yet'}
+              note={graded.length ? `${passed} of ${graded.length} at ${PASS_MARK}% or above` : undefined}
+            />
+            <StatTile label="Highest grade" value={graded.length ? formatPercent(percents[0]) : 'None yet'} />
+            <StatTile label="Lowest grade" value={graded.length ? formatPercent(percents[percents.length - 1]) : 'None yet'} />
+          </dl>
 
-                  <div>
-                    <h5 className="text-xs font-bold text-gray-500 mb-3">
-                      Milestone Progress
-                    </h5>
-                    <div className="space-y-4">
-                      {leaderboard.map((s) => {
-                        const pct = s.course_total_percentage ?? 0;
-                        const clamped = Math.max(0, Math.min(100, pct));
-                        return (
-                          <div key={s.moodle_user_id} className="border rounded-2xl p-4">
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="text-sm font-bold text-gray-900 truncate pr-4">
-                                {s.fullname}
-                              </div>
-                              <div className="text-sm font-extrabold text-gray-800">
-                                {pct != null ? `${pct}%` : '—'}
-                              </div>
-                            </div>
-                            <div className="relative h-4 rounded-full bg-gray-100 overflow-hidden">
-                              <div
-                                className="absolute left-0 top-0 h-4 bg-indigo-600/20"
-                                style={{ width: `${clamped}%` }}
-                              />
-                              <div
-                                className="absolute top-1/2 -translate-y-1/2"
-                                style={{ left: `calc(${clamped}% - 10px)` }}
-                                title="Progress"
-                              >
-                                <div className="w-5 h-3 rounded-sm bg-indigo-600 shadow" />
-                              </div>
-                            </div>
-                            <div className="mt-2 flex justify-between text-[10px] text-gray-400 font-semibold">
-                              <span>Start</span>
-                              <span>Milestone</span>
-                              <span>Finish</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
+          {graded.length > 0 && (
+            <div className="grid items-start gap-6 lg:grid-cols-2">
+              <ChartCard title="How grades spread" note="Number of students in each range.">
+                <ColumnChart
+                  unit="students"
+                  items={spread(percents).map((r) => ({ key: r.min, label: r.min === 0 ? 'Below 50' : `${r.min}+`, name: r.label, value: r.count }))}
+                />
+              </ChartCard>
+              <ChartCard title="Top 3 students">
+                <BarList items={studentBars(graded.slice(0, 3), true)} max={100} />
+                <div className="mt-5"><BandLegend /></div>
+              </ChartCard>
             </div>
           )}
-        </div>
+
+          {graded.length > 0 && (
+            <ChartCard
+              title={needSupport.length > 0 ? `Needs support (${needSupport.length})` : 'Needs support'}
+              note={`Students below ${PASS_MARK}% in this course, lowest first. Select one to see each grade.`}
+            >
+              {needSupport.length === 0 ? (
+                <p className="text-sm text-muted">Nobody with a grade is below {PASS_MARK}%.</p>
+              ) : (
+                <>
+                  <div className="max-h-80 overflow-y-auto px-2 -mx-2"><BarList items={studentBars(needSupport)} max={100} /></div>
+                  <button type="button" onClick={() => exportStudents(needSupport, 'needs-support')} className="btn mt-4">
+                    <Download size={16} aria-hidden="true" />
+                    Export this list
+                  </button>
+                </>
+              )}
+            </ChartCard>
+          )}
+        </>
       )}
 
       {detailCourse && (
