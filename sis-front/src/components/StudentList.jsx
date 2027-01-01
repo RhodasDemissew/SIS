@@ -2,6 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import { Search } from 'lucide-react';
 import { findStudents } from '../lib/findStudents';
 import { useSchoolData } from '../lib/schoolData';
+import Avatar from './Avatar';
 import InlineStateMessage from './InlineStateMessage';
 
 /** Every student in a scrolling list, with a box to narrow it down. */
@@ -33,18 +34,18 @@ export default function StudentList({ selectedId, onSelect }) {
   }
 
   return (
-    <section aria-label="Students" className="rounded-xl border border-gray-200 bg-white">
-      <div className="p-4 border-b border-gray-200">
+    <section aria-label="Students" className="card">
+      <div className="p-4 border-b border-line">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className="font-bold text-gray-900">Students</h3>
+          <h3 className="font-bold text-ink">Students</h3>
           {students.length > 0 && (
-            <span className="text-sm text-gray-600 tabular-nums" role="status">
+            <span className="text-sm text-muted tabular-nums" role="status">
               {query.trim() ? `${shown.length.toLocaleString()} of ${students.length.toLocaleString()}` : students.length.toLocaleString()}
             </span>
           )}
         </div>
         <div className="relative mt-3">
-          <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" aria-hidden="true" />
+          <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none" aria-hidden="true" />
           <input
             type="search"
             aria-label="Search students"
@@ -52,14 +53,14 @@ export default function StudentList({ selectedId, onSelect }) {
             autoComplete="off"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            className="w-full pl-10 pr-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-900 placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:border-indigo-600"
+            className="w-full pl-10 pr-3 py-2 rounded-lg border border-line-strong bg-surface text-sm text-ink placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
           />
         </div>
       </div>
       {empty ? (
         <div className="p-4"><InlineStateMessage>{empty}</InlineStateMessage></div>
       ) : (
-        <ul ref={listRef} className="relative max-h-64 lg:max-h-[28rem] overflow-y-auto divide-y divide-gray-100">
+        <ul ref={listRef} className="relative max-h-64 lg:max-h-[28rem] overflow-y-auto divide-y divide-line">
           {shown.map((s) => {
             const selected = String(s.id) === selectedId;
             return (
@@ -68,12 +69,15 @@ export default function StudentList({ selectedId, onSelect }) {
                   type="button"
                   aria-current={selected ? 'true' : undefined}
                   onClick={() => onSelect(s)}
-                  className={`block w-full px-4 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 ${
-                    selected ? 'bg-indigo-600 text-white' : 'text-gray-900 hover:bg-indigo-50'
+                  className={`flex w-full items-center gap-3 px-4 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+                    selected ? 'bg-accent text-white' : 'text-ink hover:bg-sunken'
                   }`}
                 >
-                  <span className="block truncate text-sm font-semibold">{s.fullname}</span>
-                  <span className={`block truncate text-xs ${selected ? 'text-indigo-100' : 'text-gray-600'}`}>{s.email || s.username}</span>
+                  <Avatar name={s.fullname} size="sm" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{s.fullname}</span>
+                    <span className={`block truncate text-xs ${selected ? 'text-white' : 'text-muted'}`}>{s.email || s.username}</span>
+                  </span>
                 </button>
               </li>
             );
