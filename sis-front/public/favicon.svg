@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#4338CA"/>
+  <!-- Grades rising from an open book -->
+  <rect x="13" y="27" width="10" height="17" rx="2.5" fill="#FFCB4D"/>
+  <rect x="27" y="18" width="10" height="26" rx="2.5" fill="#FFCB4D"/>
+  <rect x="41" y="9" width="10" height="35" rx="2.5" fill="#FFCB4D"/>
+  <path d="M7 38Q20 35 32 43Q44 35 57 38V53Q44 50 32 57Q20 50 7 53Z" fill="#fff"/>
+  <path d="M32 43V57" stroke="#4338CA" stroke-width="3"/>
+</svg>
