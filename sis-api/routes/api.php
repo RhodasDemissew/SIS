@@ -13,7 +13,7 @@ Route::middleware(['sis.tenant', 'throttle:login'])->group(function (): void {
 });
 
 // Protected routes (require Bearer token + tenant)
-Route::middleware(['sis.tenant', 'auth.api', 'throttle:60,1'])->group(function (): void {
+Route::middleware(['sis.tenant', 'auth.api', 'throttle:api'])->group(function (): void {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
 
