@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\MoodleSnapshot;
+use App\Models\MoodleSnapshotTotal;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -34,12 +35,19 @@ class MoodleSyncService
         try {
             $payload = $this->build(MoodleServiceFactory::forTenant($tenant));
 
-            return $this->finish($snapshot, $claimedAt, [
+            $saved = $this->finish($snapshot, $claimedAt, [
                 'payload' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
                 'synced_at' => now(),
                 'last_failed_at' => null,
                 'last_error' => null,
-            ]) ? self::SYNCED : self::RUNNING;
+            ]);
+            // A count with courses missing would stay in the graph as a dip that never happened.
+            if ($saved && $payload['unreadable_courses'] === 0) {
+                // The new numbers are already saved, so a problem with the graph must not fail the sync.
+                rescue(fn () => MoodleSnapshotTotal::record($tenant, count($payload['students']), count($payload['courses'])));
+            }
+
+            return $saved ? self::SYNCED : self::RUNNING;
         } catch (Throwable $e) {
             // Only our own messages are safe to keep: HTTP client errors can contain the service token.
             $reason = $e instanceof RuntimeException && $e::class === RuntimeException::class ? $e->getMessage() : $e::class;
