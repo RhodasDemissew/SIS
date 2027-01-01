@@ -77,4 +77,13 @@ class CourseStudentsTest extends TestCase
             ->assertJsonPath('students.0.course_total_percentage', 62);
         $this->assertSame(3, $this->timesCalled(self::GRADES));
     }
+
+    public function test_courses_are_not_asked_for_again_when_the_grades_cannot_be_read(): void
+    {
+        $this->busy = ['gradereport_overview_get_course_grades:0' => 99, 'core_enrol_get_users_courses:0' => 99];
+
+        $this->actingAsRole()->getJson('/api/moodle/site-students/101/grades')->assertStatus(502);
+
+        $this->assertCount(1, array_keys($this->calls, 'core_enrol_get_users_courses:0'));
+    }
 }
