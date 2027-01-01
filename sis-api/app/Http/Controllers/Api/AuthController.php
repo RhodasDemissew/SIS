@@ -9,7 +9,6 @@ use App\Services\MoodleService;
 use App\Support\SisTenant;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Str;
 
@@ -40,8 +39,8 @@ class AuthController extends Controller
             ]);
         }
 
-        // Look up Moodle user by username so we can confirm userid and read profile fields.
-        $moodleUsers = $this->moodle->getUsersByField('username', [$username]);
+        // The lookup gives the Moodle user id and profile; the token proves the password is right.
+        ['users' => $moodleUsers, 'auth' => $auth] = $this->moodle->signIn($username, (string) $request->password);
         if ($moodleUsers === null) {
             return $this->moodleUnavailable();
         }
@@ -62,7 +61,6 @@ class AuthController extends Controller
             ]);
         }
 
-        $auth = $this->moodle->authenticateUser($username, $request->password);
         // Some Moodle versions return only {token, privatetoken}. Token presence means credentials are valid.
         if ($auth === null || ! isset($auth['token'])) {
             $moodleErr = $this->moodle->lastAuthError();
@@ -108,27 +106,10 @@ class AuthController extends Controller
             self::isListed($email, $tenant, config('sis.admin_emails')) ||
             in_array('admin', $existingRoles, true);
 
-        // Moodle site administrators are not course roles; detect via the user's login token.
-        $isMoodleSiteAdmin = false;
-        $siteInfo = $this->moodle->getSiteInfoForUserToken((string) $auth['token']);
-        if (is_array($siteInfo) && array_key_exists('userissiteadmin', $siteInfo)) {
-            $isMoodleSiteAdmin = filter_var($siteInfo['userissiteadmin'], FILTER_VALIDATE_BOOLEAN);
-        }
+        // Moodle site administrators are detected with the person's own token. Known admins skip the extra trip.
+        $isAdmin = $isAdminByConfig || $this->isMoodleSiteAdmin((string) $auth['token']);
 
-        // Role scan hits many courses; skip when admin is already known (keeps login fast).
-        $moodleRoleShortnames = [];
-        if (! $isAdminByConfig && ! $isMoodleSiteAdmin) {
-            $moodleRoleShortnames = Cache::remember(
-                "auth:moodle-user-role-shortnames:{$tenant}:{$moodleUserId}",
-                now()->addMinutes(10),
-                fn () => $this->moodle->getUserRoleShortnamesFromCourses($moodleUserId)
-            );
-        }
-
-        $isAdmin = $isAdminByConfig || $isMoodleSiteAdmin ||
-            count(array_intersect(config('sis.admin_moodle_role_shortnames'), is_array($moodleRoleShortnames) ? $moodleRoleShortnames : [])) > 0;
-
-        // Create or update a local SIS user record. Password is random; Moodle is source of truth for auth.
+        // Create or update a local SIS user record. Moodle is the source of truth for passwords.
         // Admins also keep student so they can switch roles when enrolled in courses.
         $allowedRoles = ['admin', 'student'];
         $merged = array_merge($existingRoles, $isAdmin ? ['admin', 'student'] : ['student']);
@@ -146,9 +127,12 @@ class AuthController extends Controller
             'moodle_user_id' => $moodleUserId,
             'email' => $accountEmail,
             'name' => $name,
-            'password' => Str::random(40),
             'roles' => $finalRoles,
-        ])->save();
+        ]);
+        if (! $user->exists) {
+            $user->password = Str::random(40); // Never used, but the column needs a value. Hashing it is slow.
+        }
+        $user->save();
 
         $apiToken = ApiToken::createTokenFor($user, $tenant);
 
@@ -179,6 +163,13 @@ class AuthController extends Controller
         $value = strtolower($value);
 
         return $value !== '' && (in_array($value, $list, true) || in_array("{$tenant}:{$value}", $list, true));
+    }
+
+    private function isMoodleSiteAdmin(string $userToken): bool
+    {
+        $siteInfo = $this->moodle->getSiteInfoForUserToken($userToken);
+
+        return filter_var($siteInfo['userissiteadmin'] ?? false, FILTER_VALIDATE_BOOLEAN);
     }
 
     private function moodleUnavailable(): JsonResponse
