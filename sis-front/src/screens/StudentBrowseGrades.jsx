@@ -146,25 +146,26 @@ const StudentBrowseGrades = ({ moodleUserId, studentName }) => {
   }, [detailItems, selectedCourse]);
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-6xl space-y-6">
       <div>
-        <h2 className="text-2xl font-bold text-gray-900">{SIS_NAV.curriculum.label}</h2>
-        <p className="text-gray-600 mt-1">Choose a grade level, then a course, to see each grade.</p>
+        <h2 className="text-2xl font-bold text-ink">{SIS_NAV.curriculum.label}</h2>
+        <p className="text-muted mt-1">Choose a grade level, then a course, to see each grade.</p>
       </div>
-      {error && <p className="text-red-600 bg-red-50 p-3 rounded-xl border border-red-100 text-sm">{error}</p>}
+      {error && <p className="rounded-xl bg-poor-soft p-3 text-sm text-poor-text">{error}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <h4 className="font-bold text-gray-800 mb-3">1. Choose a grade level</h4>
+        <div className="card p-5">
+          <h3 className="mb-3 font-bold text-ink">1. Choose a grade level</h3>
           {loadingInit ? (
-            <p className="text-sm text-gray-500">Loading categories…</p>
+            <p className="text-sm text-muted">Loading categories…</p>
           ) : (
             <select
+              aria-label="Grade level"
               value={selectedCategoryId}
               onChange={(e) => setSelectedCategoryId(e.target.value)}
-              className="w-full px-4 py-3 border border-gray-200 rounded-xl text-sm"
+              className="field !py-3"
             >
-              <option value="">— Select —</option>
+              <option value="">Select a grade level</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -174,14 +175,14 @@ const StudentBrowseGrades = ({ moodleUserId, studentName }) => {
           )}
         </div>
 
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <h4 className="font-bold text-gray-800 mb-3">2. Choose a course</h4>
+        <div className="card p-5">
+          <h3 className="mb-3 font-bold text-ink">2. Choose a course</h3>
           {!selectedCategoryId ? (
-            <p className="text-sm text-gray-500">Pick a grade level first.</p>
+            <p className="text-sm text-muted">Pick a grade level first.</p>
           ) : loadingCourses ? (
-            <p className="text-sm text-gray-500">Loading your courses…</p>
+            <p className="text-sm text-muted">Loading your courses…</p>
           ) : courses.length === 0 ? (
-            <p className="text-sm text-gray-500">No enrolled courses found under this grade level.</p>
+            <p className="text-sm text-muted">No enrolled courses found under this grade level.</p>
           ) : (
             <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
               {courses.map((c) => (
@@ -190,29 +191,29 @@ const StudentBrowseGrades = ({ moodleUserId, studentName }) => {
                   onClick={() => openCourseDetails(c)}
                   className={`w-full text-left px-4 py-3 rounded-xl border transition-all ${
                     Number(selectedCourse?.id) === Number(c.id)
-                      ? 'border-indigo-300 bg-indigo-50'
-                      : 'border-gray-100 hover:border-gray-200 hover:bg-gray-50'
+                      ? 'border-accent/30 bg-accent-soft'
+                      : 'border-line hover:border-line-strong hover:bg-sunken'
                   }`}
                 >
-                  <div className="text-sm font-bold text-gray-900">{c.fullname || c.shortname || `Course ${c.id}`}</div>
+                  <div className="text-sm font-bold text-ink">{c.fullname || c.shortname || `Course ${c.id}`}</div>
                 </button>
               ))}
             </div>
           )}
         </div>
 
-        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100">
-          <h4 className="font-bold text-gray-800 mb-3">3. Course grades</h4>
+        <div className="card p-5">
+          <h3 className="mb-3 font-bold text-ink">3. Course grades</h3>
           {!selectedCourse ? (
-            <p className="text-sm text-gray-500">Select a course to view your grades.</p>
+            <p className="text-sm text-muted">Select a course to view your grades.</p>
           ) : (
             <div className="space-y-3">
-              <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-3">
-                <p className="text-xs text-indigo-600 font-bold">Selected course</p>
-                <p className="text-sm font-bold text-indigo-900 mt-1">
+              <div className="bg-accent-soft border border-accent/30 rounded-xl p-3">
+                <p className="text-xs text-accent-text font-bold">Selected course</p>
+                <p className="text-sm font-bold text-accent-text mt-1">
                   {selectedCourse.fullname || selectedCourse.shortname || `Course ${selectedCourse.id}`}
                 </p>
-                <p className="text-xs text-indigo-700 mt-1">
+                <p className="text-xs text-accent-text mt-1">
                   Final grade:{' '}
                   <span className="font-semibold">
                     {selectedCourseGrade?.grade ?? '—'}
@@ -251,7 +252,7 @@ const StudentBrowseGrades = ({ moodleUserId, studentName }) => {
                     }));
                     downloadCsv(`${studentLabel}-grades-detail-${courseLabel}-${date}.csv`, rows);
                   }}
-                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-50"
+                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold text-accent-text border border-accent/30 rounded-lg hover:bg-sunken"
                 >
                   <Download size={14} />
                   Export CSV
@@ -268,18 +269,18 @@ const StudentBrowseGrades = ({ moodleUserId, studentName }) => {
                   {visibleDetailItems.map((item, index) => (
                     <div
                       key={index}
-                      className="border border-gray-100 rounded-xl p-3 bg-gray-50/70"
+                      className="border border-line rounded-xl p-3 bg-sunken"
                     >
-                      <p className="text-sm font-semibold text-gray-900">{item.item_name}</p>
+                      <p className="text-sm font-semibold text-ink">{item.item_name}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="text-xs text-gray-500 font-semibold">Grade</span>
-                        <span className="inline-flex items-center rounded-md bg-indigo-100 px-2 py-1 text-sm font-extrabold text-indigo-800">
+                        <span className="text-xs text-muted font-semibold">Grade</span>
+                        <span className="inline-flex items-center rounded-md bg-accent-soft px-2 py-1 text-sm font-extrabold text-accent-text">
                           {item.grade_text || '—'}
                         </span>
                         {item.percentage && (
                           <>
-                            <span className="text-xs text-gray-500 font-semibold">Percentage</span>
-                            <span className="inline-flex items-center rounded-md bg-emerald-100 px-2 py-1 text-sm font-extrabold text-emerald-800">
+                            <span className="text-xs text-muted font-semibold">Percentage</span>
+                            <span className="inline-flex items-center rounded-md bg-good-soft px-2 py-1 text-sm font-extrabold text-good-text">
                               {item.percentage}
                             </span>
                           </>
