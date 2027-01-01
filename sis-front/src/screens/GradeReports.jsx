@@ -1,37 +1,32 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, Printer, RefreshCw } from 'lucide-react';
+import Avatar from '../components/Avatar';
+import BarList from '../components/charts/BarList';
+import ChartCard from '../components/charts/ChartCard';
 import GradeDetailModal from '../components/GradeDetailModal';
 import InlineStateMessage from '../components/InlineStateMessage';
+import ProgressRing from '../components/ProgressRing';
+import ReportCard from '../components/ReportCard';
+import { SkeletonRows } from '../components/Skeleton';
 import StudentList from '../components/StudentList';
 import { apiJson } from '../lib/api';
 import { downloadCsv } from '../lib/csv';
+import { BANDS, formatPercent, summarize } from '../lib/grades';
 import { SIS_NAV } from '../lib/nav';
 import { useSchoolData } from '../lib/schoolData';
 import { MSG } from '../userMessages';
 
-const BANDS = [
-  { title: 'Excelling', range: '70% and above', none: 'No courses at 70% or above.', has: (p) => p >= 70, bar: 'bg-emerald-600', text: 'text-emerald-800' },
-  { title: 'Progressing', range: '50% to 69%', none: 'No courses between 50% and 69%.', has: (p) => p >= 50 && p < 70, bar: 'bg-amber-500', text: 'text-amber-800' },
-  { title: 'Needs attention', range: 'below 50%', none: 'No courses below 50%.', has: (p) => p < 50, bar: 'bg-rose-600', text: 'text-rose-700' },
-];
-
-/** The course total in percent, or null when there is no grade yet. */
-function percentOf(grade) {
-  if (grade.course_total_percentage != null) return Number(grade.course_total_percentage);
-  if (grade.grade != null && Number(grade.max_grade) > 0) return (Number(grade.grade) / Number(grade.max_grade)) * 100;
-  return null;
-}
-const formatPercent = (p) => `${Number(p.toFixed(1))}%`;
-
 /** One student's grades in every course. Students see only their own (lockedMoodleUserId). */
-const GradeReports = ({ lockedMoodleUserId = null }) => {
+const GradeReports = ({ lockedMoodleUserId = null, ownName = '', ownAccount = '', site }) => {
   const { students } = useSchoolData();
   const [searchParams, setSearchParams] = useSearchParams();
   const isStudent = lockedMoodleUserId !== null;
   const studentId = String(isStudent ? lockedMoodleUserId : searchParams.get('student') ?? '');
   const student = students.find((s) => String(s.id) === studentId);
   const studentName = isStudent ? 'My grades' : student?.fullname || (studentId ? `Student ${studentId}` : '');
+
+  const hasName = isStudent || Boolean(student); // No report card without the student's real name.
 
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -77,9 +72,9 @@ const GradeReports = ({ lockedMoodleUserId = null }) => {
 
   const closeCourse = useCallback(() => setOpenCourse(null), []);
 
-  const rows = (report?.grades || []).map((g) => ({ ...g, name: g.course_name || `Course ${g.course_id}`, percent: percentOf(g) }));
-  const graded = rows.filter((r) => r.percent !== null);
-  const average = graded.length ? graded.reduce((sum, r) => sum + r.percent, 0) / graded.length : null;
+  const { rows, graded, average } = useMemo(() => summarize(report?.grades || []), [report]);
+  const openDetails = (course) =>
+    setOpenCourse({ course_id: course.course_id, course_name: course.name, student_name: isStudent ? '' : studentName });
 
   const exportCsv = () => {
     const name = (student?.fullname || 'grades').replace(/[^\p{L}\p{N}\s-]/gu, '').trim().replace(/\s+/g, '-');
@@ -89,66 +84,69 @@ const GradeReports = ({ lockedMoodleUserId = null }) => {
     ]);
   };
 
-  const button =
-    'inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800 hover:border-indigo-600 hover:text-indigo-800 disabled:opacity-60 disabled:pointer-events-none';
-
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <h2 className="text-2xl font-bold text-gray-900">{SIS_NAV.moodle.label}</h2>
+      <h2 className="text-2xl font-bold text-ink">{SIS_NAV.moodle.label}</h2>
 
       <div className={isStudent ? '' : 'grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start'}>
         {!isStudent && <StudentList selectedId={studentId} onSelect={selectStudent} />}
 
-        <section ref={reportRef} aria-label="Grades" className="min-w-0 rounded-xl border border-gray-200 bg-white">
+        <section ref={reportRef} aria-label="Grades" className="card min-w-0">
           {studentId ? (
             <>
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 p-4">
-                <div className="min-w-0 flex-1 basis-60">
-                  <h3 className="text-lg font-bold text-gray-900 break-words">{studentName}</h3>
-                  {!isStudent && student && <p className="text-sm text-gray-600 break-words">{student.email || student.username}</p>}
-                  <p className="mt-1 min-h-[1.25rem] text-sm text-gray-600" role="status">
-                    {loading ? 'Loading grades…' : average !== null && (
-                      <>
-                        Average <strong className="text-gray-900">{formatPercent(average)}</strong> across{' '}
-                        {graded.length === 1 ? '1 graded course' : `${graded.length} graded courses`}
-                      </>
-                    )}
-                  </p>
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b p-4 sm:p-5">
+                <div className="flex min-w-0 flex-1 basis-60 items-center gap-3">
+                  <Avatar name={isStudent ? ownName : student?.fullname} size="lg" />
+                  <div className="min-w-0">
+                    <h3 className="break-words text-lg font-bold text-ink">{studentName}</h3>
+                    {!isStudent && student && <p className="break-words text-sm text-muted">{student.email || student.username}</p>}
+                    <p className="text-sm text-muted" role="status">{loading && 'Loading grades…'}</p>
+                  </div>
                 </div>
-                <div className="flex gap-2 shrink-0">
+                <div className="flex flex-wrap gap-2">
                   {!isStudent && (
-                    <button type="button" onClick={() => load(true)} disabled={loading} className={button}>
+                    <button type="button" onClick={() => load(true)} disabled={loading} className="btn">
                       <RefreshCw size={16} aria-hidden="true" className={loading ? 'animate-spin motion-reduce:animate-none' : ''} />
                       Update
                     </button>
                   )}
-                  <button type="button" onClick={exportCsv} disabled={rows.length === 0} className={button}>
+                  <button type="button" onClick={exportCsv} disabled={rows.length === 0} className="btn">
                     <Download size={16} aria-hidden="true" />
                     Export CSV
+                  </button>
+                  <button type="button" onClick={() => window.print()} disabled={rows.length === 0 || loading || !hasName} className="btn-primary">
+                    <Printer size={16} aria-hidden="true" />
+                    Print report card
                   </button>
                 </div>
               </div>
 
               {error && <div className="p-4"><InlineStateMessage type="error">{error}</InlineStateMessage></div>}
               {report?.incomplete && <div className="p-4"><InlineStateMessage type="warning">{MSG.GRADES_INCOMPLETE}</InlineStateMessage></div>}
+              {loading && !report && <div className="p-5"><SkeletonRows rows={6} label="Loading grades…" /></div>}
               {report && !loading && rows.length === 0 && (
-                <p className="p-4 text-sm text-gray-600">{isStudent ? 'You have' : 'This student has'} no courses with grades yet.</p>
+                <p className="p-4 text-sm text-muted">{isStudent ? 'You have' : 'This student has'} no courses with grades yet.</p>
+              )}
+              {average !== null && (
+                <div className="border-b p-4 sm:p-5">
+                  <ProgressRing percent={average} label={`Average of ${graded.length === 1 ? '1 graded course' : `${graded.length} graded courses`}`} />
+                </div>
               )}
               {rows.length > 0 && (
-                <ul className="divide-y divide-gray-100">
+                <ul className="divide-y divide-line">
                   {rows.map((course, index) => (
                     <li key={course.course_id ?? index}>
                       <button
                         type="button"
                         disabled={!course.course_id}
-                        onClick={() => setOpenCourse({ course_id: course.course_id, course_name: course.name, student_name: isStudent ? '' : studentName })}
-                        className="group flex w-full items-center gap-4 px-4 py-3 text-left text-sm hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600"
+                        onClick={() => openDetails(course)}
+                        className="group flex w-full items-center gap-4 px-4 py-3 text-left text-sm hover:bg-sunken focus-visible:outline-offset-[-2px] sm:px-5"
                       >
-                        <span className="min-w-0 flex-1 font-semibold text-gray-900">{course.name}</span>
-                        <span className={`tabular-nums ${course.percent === null ? 'text-gray-600' : 'font-bold text-gray-900'}`}>
+                        <span className="min-w-0 flex-1 font-semibold text-ink">{course.name}</span>
+                        <span className={`tabular-nums ${course.percent === null ? 'text-muted' : 'font-bold text-ink'}`}>
                           {course.percent === null ? 'No grade yet' : formatPercent(course.percent)}
                         </span>
-                        <span className="hidden sm:inline font-semibold text-indigo-700 group-hover:underline">View details</span>
+                        <span className="hidden font-semibold text-accent-text group-hover:underline sm:inline">View details</span>
                       </button>
                     </li>
                   ))}
@@ -156,46 +154,49 @@ const GradeReports = ({ lockedMoodleUserId = null }) => {
               )}
             </>
           ) : (
-            <p className="p-6 text-gray-600">Select a student from the list to see their grades.</p>
+            <p className="p-6 text-muted">Select a student from the list to see their grades.</p>
           )}
         </section>
       </div>
 
       {graded.length > 0 && (
-        <section aria-labelledby="performance-title" className="rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
-          <h3 id="performance-title" className="text-lg font-bold text-gray-900">Course performance overview</h3>
-          <div className="mt-4 grid gap-8 md:grid-cols-3">
+        <ChartCard title="Course performance overview">
+          <div className="grid gap-8 md:grid-cols-3">
             {BANDS.map((band) => {
-              const courses = graded.filter((r) => band.has(r.percent)).sort((a, b) => b.percent - a.percent);
+              const courses = graded.filter((r) => band.has(r.percent));
               return (
-                <div key={band.title} className="min-w-0">
-                  <h4 className={`font-bold ${band.text}`}>
-                    {band.title} <span className="text-sm font-normal text-gray-600">{band.range}</span>
+                <div key={band.id} className="min-w-0">
+                  <h4 className="flex flex-wrap items-center gap-x-2 font-bold text-ink">
+                    <span className={`h-3 w-3 rounded-sm ${band.bar}`} aria-hidden="true" />
+                    {band.title} <span className="text-sm font-normal text-muted">{band.range}</span>
                   </h4>
-                  {courses.length === 0 ? (
-                    <p className="mt-3 text-sm text-gray-600">{band.none}</p>
-                  ) : (
-                    <ul className="mt-3 space-y-3">
-                      {courses.map((course, index) => (
-                        <li key={course.course_id ?? index} className="text-sm">
-                          <span className="flex justify-between gap-3">
-                            <span className="min-w-0 text-gray-800">{course.name}</span>
-                            <span className={`font-bold tabular-nums ${band.text}`}>{formatPercent(course.percent)}</span>
-                          </span>
-                          <span className="mt-1 block h-2 rounded-sm bg-gray-100" aria-hidden="true">
-                            <span className={`block h-2 rounded-sm ${band.bar}`} style={{ width: `${Math.max(0, Math.min(100, course.percent))}%` }} />
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  <div className="mt-3">
+                    {courses.length === 0 ? (
+                      <p className="text-sm text-muted">{band.none}</p>
+                    ) : (
+                      <BarList
+                        stacked max={100}
+                        items={courses.map((c, index) => ({
+                          key: c.course_id ?? index, label: c.name, value: c.percent, text: formatPercent(c.percent), bar: band.bar,
+                          onClick: c.course_id ? () => openDetails(c) : undefined,
+                        }))}
+                      />
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
-        </section>
+        </ChartCard>
       )}
 
+      {rows.length > 0 && hasName && (
+        <ReportCard
+          name={isStudent ? ownName : studentName}
+          account={isStudent ? ownAccount : student?.email || student?.username}
+          site={site} rows={rows} average={average} gradedCount={graded.length} incomplete={report?.incomplete}
+        />
+      )}
       {openCourse && <GradeDetailModal studentId={studentId} course={openCourse} onClose={closeCourse} />}
     </div>
   );
