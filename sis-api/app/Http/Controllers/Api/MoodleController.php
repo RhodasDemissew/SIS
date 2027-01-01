@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\MoodleSnapshot;
+use App\Models\MoodleSnapshotTotal;
 use App\Models\Student;
 use App\Models\StudentGrade;
 use App\Services\MoodleService;
@@ -16,6 +17,8 @@ use Illuminate\Support\Facades\Log;
 
 class MoodleController extends Controller
 {
+    private const LARGEST_COURSES_SHOWN = 8;
+
     public function __construct(
         protected MoodleService $moodle
     ) {}
@@ -83,8 +86,46 @@ class MoodleController extends Controller
                 'category_name' => $c['name'],
                 'student_count' => $c['student_count'],
             ], $data['categories'] ?? []),
+            'history' => MoodleSnapshotTotal::history($snapshot->tenant),
+            'largest_courses' => self::largestCourses($data['courses'] ?? []),
+            'course_sizes' => self::courseSizes($data['courses'] ?? []),
             'sync' => $this->syncState($snapshot),
         ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $courses
+     * @return list<array{id: int, name: string, category_id: int, student_count: int}>
+     */
+    private static function largestCourses(array $courses): array
+    {
+        $courses = array_filter($courses, fn (array $c) => $c['student_count'] > 0);
+        usort($courses, fn (array $a, array $b) => [$b['student_count'], $a['fullname']] <=> [$a['student_count'], $b['fullname']]);
+
+        return array_map(fn (array $c) => [
+            'id' => $c['id'],
+            'name' => $c['fullname'] !== '' ? $c['fullname'] : $c['shortname'],
+            'category_id' => $c['categoryid'],
+            'student_count' => $c['student_count'],
+        ], array_slice($courses, 0, self::LARGEST_COURSES_SHOWN));
+    }
+
+    /**
+     * How many courses have 1 to 10 students, 11 to 25, and so on. Empty courses are counted separately.
+     *
+     * @param  array<int, array<string, mixed>>  $courses
+     * @return list<array{min: int, max: int|null, courses: int}>
+     */
+    private static function courseSizes(array $courses): array
+    {
+        return array_map(fn (array $range) => [
+            'min' => $range[0],
+            'max' => $range[1],
+            'courses' => count(array_filter(
+                $courses,
+                fn (array $c) => $c['student_count'] >= $range[0] && $c['student_count'] <= ($range[1] ?? PHP_INT_MAX)
+            )),
+        ], [[1, 10], [11, 25], [26, 50], [51, 100], [101, null]]);
     }
 
     /**
@@ -458,14 +499,13 @@ class MoodleController extends Controller
         }
 
         $payload = Cache::get($cacheKey) ?? (function () use ($moodleUserIdInt, $cacheKey) {
-            $gradesData = $this->moodle->getCourseGrades($moodleUserIdInt);
+            ['grades' => $gradesData, 'courses' => $courses] = $this->moodle->getGradesAndCourses($moodleUserIdInt);
             if ($gradesData === null) {
                 return null;
             }
 
-            $courses = $this->moodle->getUserCourses($moodleUserIdInt) ?? [];
             $courseNamesById = [];
-            foreach ($courses as $course) {
+            foreach ($courses ?? [] as $course) {
                 if (! isset($course['id'])) {
                     continue;
                 }
