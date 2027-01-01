@@ -19,7 +19,7 @@ class MoodleService
     private const MAX_DEAD_GROUPS = 5;
 
     /** Smaller enrolment payloads (faster over slow links). */
-    private const ENROLLED_USER_FIELDS = 'id,fullname,firstname,lastname,email,username';
+    private const ENROLLED_USER_FIELDS = 'id,fullname,firstname,lastname,email,username,roles';
 
     /** Whether Moodle answered the last call() with a permanent refusal, such as a missing permission. */
     private bool $lastCallRefused = false;
@@ -67,37 +67,71 @@ class MoodleService
         return $this->lastAuthError;
     }
 
-    public function authenticateUser(string $username, string $password): ?array
+    /**
+     * Look up the person and check their password in one go. Each trip to Moodle takes about a second,
+     * so they do not wait for each other.
+     *
+     * @return array{users: array<int, array<string, mixed>>|null, auth: array<string, mixed>|null}
+     */
+    public function signIn(string $username, #[\SensitiveParameter] string $password): array
     {
         $this->lastAuthError = null;
+        $service = trim(trim($this->loginService, '"')); // Common .env mistake: quotes or spaces around it.
+        if (! $this->isConfigured() || $username === '') {
+            return ['users' => null, 'auth' => null];
+        }
 
-        if (empty($this->baseUrl) || $username === '' || $password === '') {
+        $lookup = ['field' => 'username', 'values' => [$username]];
+        // The pool hands back connection errors instead of throwing them. They must not reach the log:
+        // their details can include the password or the service token.
+        $responses = Http::pool(function ($pool) use ($lookup, $username, $password, $service) {
+            [$url, $query] = $this->buildCall('core_user_get_users_by_field', $lookup);
+            $calls = [$pool->as('users')->connectTimeout($this->connectTimeoutSeconds)->timeout($this->timeoutSeconds)->get($url, $query)];
+            if ($password !== '' && $service !== '') {
+                $calls[] = $pool->as('auth')->asForm()
+                    ->connectTimeout($this->connectTimeoutSeconds)
+                    ->timeout($this->timeoutSeconds)
+                    ->post($this->baseUrl.'/login/token.php', [
+                        'username' => $username,
+                        'password' => $password,
+                        'service' => $service,
+                    ]);
+            }
+
+            return $calls;
+        });
+
+        return [
+            'users' => $this->usableOrRetried($responses['users'] ?? null, 'core_user_get_users_by_field', $lookup),
+            'auth' => isset($responses['auth']) ? $this->readAuthAnswer($responses['auth']) : null,
+        ];
+    }
+
+    /**
+     * The answer to a call that was sent together with others. If Moodle was only busy, ask again.
+     *
+     * @param  array<string, mixed>  $params
+     * @return array<mixed>|null
+     */
+    private function usableOrRetried(mixed $response, string $wsfunction, array $params): ?array
+    {
+        $failure = $this->failureIn($response);
+        if ($failure === null) {
+            return $response->json();
+        }
+
+        if (! $failure['transient']) {
             return null;
         }
+        $this->waitBeforeRetry(1);
 
-        $service = $this->loginService;
-        // Common .env mistake: quoting or leading/trailing spaces.
-        if (str_starts_with($service, '"') && str_ends_with($service, '"')) {
-            $service = trim($service, '"');
-            $service = trim($service);
-        }
-        if ($service === '') {
-            return null;
-        }
+        return $this->call($wsfunction, $params, attempt: 2); // The shared call was the first try.
+    }
 
-        $url = $this->baseUrl.'/login/token.php';
-
-        // A connection error must not reach the log: its details can include the password.
-        try {
-            $response = Http::asForm()
-                ->connectTimeout($this->connectTimeoutSeconds)
-                ->timeout($this->timeoutSeconds)
-                ->post($url, [
-                    'username' => $username,
-                    'password' => $password,
-                    'service' => $service,
-                ]);
-        } catch (ConnectionException) {
+    /** @return array<string, mixed>|null */
+    private function readAuthAnswer(mixed $response): ?array
+    {
+        if (! $response instanceof Response) {
             $this->lastAuthError = ['error' => 'No answer from Moodle', 'errorcode' => 'connection'];
 
             return null;
@@ -171,7 +205,7 @@ class MoodleService
      * @param  array<string, mixed>  $params
      * @return array<mixed>|null
      */
-    protected function call(string $wsfunction, array $params = [], ?int $timeoutSeconds = null): ?array
+    protected function call(string $wsfunction, array $params = [], ?int $timeoutSeconds = null, int $attempt = 1): ?array
     {
         if (! $this->isConfigured()) {
             return null;
@@ -186,7 +220,7 @@ class MoodleService
         ], $params);
 
         $this->lastCallRefused = false;
-        for ($attempt = 1; ; $attempt++) {
+        for (; ; $attempt++) {
             // A connection error's message contains the service token, so it must not reach the log.
             try {
                 $response = Http::connectTimeout($this->connectTimeoutSeconds)
@@ -438,6 +472,36 @@ class MoodleService
     }
 
     /**
+     * A student's final grades and their courses, asked for at the same time.
+     *
+     * @return array{grades: array<string, mixed>|null, courses: array<int, array<string, mixed>>|null}
+     */
+    public function getGradesAndCourses(int $moodleUserId): array
+    {
+        if (! $this->isConfigured()) {
+            return ['grades' => null, 'courses' => null];
+        }
+
+        $functions = ['grades' => 'gradereport_overview_get_course_grades', 'courses' => 'core_enrol_get_users_courses'];
+        $params = ['userid' => $moodleUserId];
+        $responses = Http::pool(fn ($pool) => array_map(function (string $name) use ($pool, $functions, $params) {
+            [$url, $query] = $this->buildCall($functions[$name], $params);
+
+            return $pool->as($name)->connectTimeout($this->connectTimeoutSeconds)->timeout($this->timeoutSeconds)->get($url, $query);
+        }, array_keys($functions)));
+
+        $grades = $this->usableOrRetried($responses['grades'] ?? null, $functions['grades'], $params);
+        if ($grades === null) {
+            return ['grades' => null, 'courses' => null]; // Course names are no use without the grades.
+        }
+
+        return [
+            'grades' => $grades,
+            'courses' => $this->usableOrRetried($responses['courses'] ?? null, $functions['courses'], $params),
+        ];
+    }
+
+    /**
      * Get the user's grades table for a specific course.
      * Uses gradereport_user_get_grades_table.
      *
@@ -570,11 +634,11 @@ class MoodleService
     /**
      * @return array<int, array<string, string>>
      */
-    private function enrolledUsersOptions(bool $withRoles = false): array
+    private function enrolledUsersOptions(): array
     {
         return [
             ['name' => 'onlyactive', 'value' => '1'],
-            ['name' => 'userfields', 'value' => self::ENROLLED_USER_FIELDS.($withRoles ? ',roles' : '')],
+            ['name' => 'userfields', 'value' => self::ENROLLED_USER_FIELDS],
         ];
     }
 
@@ -588,7 +652,7 @@ class MoodleService
     {
         return $this->callMany('core_enrol_get_enrolled_users', self::paramsById(
             $courseIds,
-            fn (int $id) => ['courseid' => $id, 'options' => $this->enrolledUsersOptions(withRoles: true)],
+            fn (int $id) => ['courseid' => $id, 'options' => $this->enrolledUsersOptions()],
         ));
     }
 
@@ -632,7 +696,7 @@ class MoodleService
     {
         $result = $this->call('core_enrol_get_enrolled_users', [
             'courseid' => $courseId,
-            'options' => $this->enrolledUsersOptions(withRoles: true),
+            'options' => $this->enrolledUsersOptions(),
         ]);
 
         if ($result === null || ! is_array($result)) {
@@ -640,78 +704,5 @@ class MoodleService
         }
 
         return $result;
-    }
-
-    /**
-     * Get enrolled users for many courses in parallel.
-     *
-     * @param  array<int, int>  $courseIds
-     * @return array<int, array<int, array<string, mixed>>|null> map: courseId => users (or null)
-     */
-    public function getEnrolledUsersForCourses(array $courseIds): array
-    {
-        $result = $this->callMany('core_enrol_get_enrolled_users', self::paramsById(
-            $courseIds,
-            fn (int $id) => ['courseid' => $id, 'options' => $this->enrolledUsersOptions()],
-        ));
-
-        return $result['data'] + array_fill_keys(array_keys($result['failed']), null);
-    }
-
-    /**
-     * Infer Moodle role shortnames for a user by scanning enrolled roles in their courses.
-     *
-     * @return array<int, string>
-     */
-    public function getUserRoleShortnamesFromCourses(int $moodleUserId, int $maxCoursesToScan = 8): array
-    {
-        $courses = $this->getUserCourses($moodleUserId) ?? [];
-        if (! is_array($courses) || count($courses) === 0) {
-            return [];
-        }
-
-        $courseIds = [];
-        foreach ($courses as $course) {
-            if (! is_array($course) || ! isset($course['id'])) {
-                continue;
-            }
-            $courseIds[] = (int) $course['id'];
-            if (count($courseIds) >= $maxCoursesToScan) {
-                break;
-            }
-        }
-        $courseIds = array_values(array_unique($courseIds));
-        if (count($courseIds) === 0) {
-            return [];
-        }
-
-        $enrolledByCourse = $this->getEnrolledUsersForCourses($courseIds);
-        $found = [];
-        foreach ($courseIds as $courseId) {
-            $users = $enrolledByCourse[$courseId] ?? null;
-            if (! is_array($users)) {
-                continue;
-            }
-            foreach ($users as $user) {
-                if (! is_array($user) || (int) ($user['id'] ?? 0) !== $moodleUserId) {
-                    continue;
-                }
-                $roles = $user['roles'] ?? [];
-                if (! is_array($roles)) {
-                    continue;
-                }
-                foreach ($roles as $role) {
-                    if (! is_array($role)) {
-                        continue;
-                    }
-                    $shortname = isset($role['shortname']) ? trim((string) $role['shortname']) : '';
-                    if ($shortname !== '') {
-                        $found[] = strtolower($shortname);
-                    }
-                }
-            }
-        }
-
-        return array_values(array_unique($found));
     }
 }
