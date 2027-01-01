@@ -39,8 +39,8 @@ export default function GradeDetailModal({ studentId, course, onClose }) {
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
       className="fixed inset-0 !m-0 z-[200] flex items-center justify-center bg-black/40 p-4"
     >
-      <div className="bg-white w-full max-w-2xl rounded-xl shadow-2xl overflow-hidden">
-        <div className="p-4 border-b flex justify-between items-center bg-indigo-900 text-white">
+      <div className="bg-surface w-full max-w-2xl rounded-xl shadow-2xl overflow-hidden">
+        <div className="p-4 border-b flex justify-between items-center bg-night text-white">
           <div>
             <h4 className="font-bold">{course.course_name}</h4>
             {course.student_name && (
@@ -92,7 +92,7 @@ export default function GradeDetailModal({ studentId, course, onClose }) {
             <InlineStateMessage>No detailed items found for this course.</InlineStateMessage>
           ) : (
             <div className="text-xs md:text-sm">
-              <div className="grid grid-cols-3 md:grid-cols-7 gap-2 px-2 py-2 border-b text-xs font-semibold text-gray-500">
+              <div className="grid grid-cols-3 md:grid-cols-7 gap-2 px-2 py-2 border-b text-xs font-semibold text-muted">
                 <div className="col-span-2 md:col-span-2">Grade item</div>
                 <div className="hidden md:block">Weight</div>
                 <div>Grade</div>
@@ -106,22 +106,22 @@ export default function GradeDetailModal({ studentId, course, onClose }) {
                     key={index}
                     className="py-2 px-2 grid grid-cols-3 md:grid-cols-7 gap-2 items-center"
                   >
-                    <div className="col-span-2 md:col-span-2 font-medium text-gray-800">
+                    <div className="col-span-2 md:col-span-2 font-medium text-ink">
                       {item.item_name}
                     </div>
-                    <div className="hidden md:block text-gray-600">
+                    <div className="hidden md:block text-muted">
                       {item.weight || '—'}
                     </div>
-                    <div className="text-gray-800">
+                    <div className="text-ink">
                       {item.grade_text || '—'}
                     </div>
-                    <div className="hidden md:block text-gray-600">
+                    <div className="hidden md:block text-muted">
                       {item.range || '—'}
                     </div>
-                    <div className="hidden md:block text-gray-600">
+                    <div className="hidden md:block text-muted">
                       {item.percentage || '—'}
                     </div>
-                    <div className="hidden md:block text-right text-gray-800">
+                    <div className="hidden md:block text-right text-ink">
                       {item.contribution_to_total || '—'}
                     </div>
                   </li>
