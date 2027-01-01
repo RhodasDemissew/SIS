@@ -45,5 +45,12 @@ class AppServiceProvider extends ServiceProvider
                 Limit::perMinute(120)->by('login:'.$request->ip()),
             ];
         });
+
+        // Laravel checks this before it knows who is signed in, so the session token stands for the person.
+        // The address comes first: once it is blocked, made-up tokens no longer leave counters behind.
+        RateLimiter::for('api', fn (Request $request) => [
+            Limit::perMinute(600)->by('api:'.$request->ip()),
+            Limit::perMinute(60)->by('api:'.hash('sha256', (string) $request->bearerToken())),
+        ]);
     }
 }
