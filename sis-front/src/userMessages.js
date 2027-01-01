@@ -5,6 +5,9 @@ export const MSG = {
   AUTH_SIGN_IN_FAILED:
     "We couldn't sign you in. Check your username and password and try again.",
   AUTH_UNAVAILABLE: "Sign-in isn't available right now. Please try again later.",
+  AUTH_LMS_DOWN: "The LMS is not answering right now, so we couldn't sign you in. Try again in a few minutes.",
+  AUTH_TOO_MANY: 'Too many sign-in attempts. Wait a minute, then try again.',
+  AUTH_NO_CONNECTION: 'The SIS could not be reached. Check your internet connection and try again.',
   AUTH_UNEXPECTED: 'Something went wrong. Please try again.',
 
   PERMISSION_DENIED: "You don't have permission to do that.",
@@ -39,8 +42,8 @@ export function messageForHttpStatus(status) {
 }
 
 export function loginMessageForStatus(status) {
-  if (status === 401 || status === 422) return MSG.AUTH_SIGN_IN_FAILED;
+  if (status === 429) return MSG.AUTH_TOO_MANY;
+  if (status === 503) return MSG.AUTH_LMS_DOWN;
   if (status >= 500) return MSG.AUTH_UNAVAILABLE;
-  if (status >= 400) return MSG.AUTH_SIGN_IN_FAILED;
-  return MSG.AUTH_UNAVAILABLE;
+  return MSG.AUTH_SIGN_IN_FAILED;
 }
