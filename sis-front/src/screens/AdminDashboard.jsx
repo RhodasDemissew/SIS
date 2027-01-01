@@ -1,7 +1,13 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
-import { RefreshCw } from 'lucide-react';
+import { BookOpen, BookX, Layers, RefreshCw, Users } from 'lucide-react';
+import BarList from '../components/charts/BarList';
+import ChartCard from '../components/charts/ChartCard';
+import ColumnChart from '../components/charts/ColumnChart';
+import GrowthChart from '../components/charts/GrowthChart';
 import InlineStateMessage from '../components/InlineStateMessage';
+import { DashboardSkeleton } from '../components/Skeleton';
+import StatTile from '../components/StatTile';
+import WelcomeBanner from '../components/WelcomeBanner';
 import { schoolYear, sortGradeLevels } from '../lib/gradeLevels';
 import { SIS_NAV } from '../lib/nav';
 import { useSchoolData } from '../lib/schoolData';
@@ -9,82 +15,60 @@ import { useSchoolData } from '../lib/schoolData';
 const formatTime = (iso) =>
   new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const gradeLink = (id) => `/${SIS_NAV.curriculum.path}?grade=${id}`;
-const countStudents = (n) => (n === 1 ? '1 student' : `${n.toLocaleString()} students`);
 
-function Figure({ label, value, note }) {
+function Growth({ history }) {
+  const points = history.map((h) => ({ day: h.day, value: h.students }));
+  if (points.length < 2) {
+    return (
+      <ChartCard title="Students over time">
+        <p className="text-sm text-muted">The graph appears once the SIS has numbers from two different days. Each day you open the dashboard adds a point.</p>
+      </ChartCard>
+    );
+  }
+  const change = points[points.length - 1].value - points[0].value;
+  const since = new Date(`${points[0].day}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  const note = change === 0
+    ? `The same number of students as on ${since}.`
+    : `${Math.abs(change).toLocaleString()} ${change > 0 ? 'more' : 'fewer'} ${Math.abs(change) === 1 ? 'student' : 'students'} than on ${since}.`;
   return (
-    <div className="py-4 sm:px-6 sm:first:pl-0">
-      <dt className="text-sm text-gray-600">{label}</dt>
-      <dd className="mt-1 text-3xl font-bold text-gray-900 tabular-nums">{value.toLocaleString()}</dd>
-      {note && <dd className="mt-0.5 text-sm text-gray-600">{note}</dd>}
-    </div>
-  );
-}
-
-/** Pre-KG to Grade 12 side by side, in the order pupils move through the school. */
-function SchoolYears({ years }) {
-  const max = Math.max(1, ...years.map((y) => y.count));
-  return (
-    <section aria-labelledby="years-title" className="rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
-      <h3 id="years-title" className="text-lg font-bold text-gray-900">Students in each grade</h3>
-      <p className="text-sm text-gray-600">Select a grade to see its courses.</p>
-      <ol className="mt-6 flex items-stretch gap-1 sm:gap-3">
-        {years.map((year) => (
-          <li key={year.id} className="flex-1 min-w-0">
-            <Link
-              to={gradeLink(year.id)}
-              aria-label={`${year.name}: ${countStudents(year.count)}`}
-              className="group block rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
-            >
-              <span className="flex h-48 flex-col justify-end">
-                <span className="text-center text-xs sm:text-sm font-semibold text-gray-900 tabular-nums">{year.count}</span>
-                <span
-                  className="mt-1 block rounded-t bg-indigo-600 group-hover:bg-indigo-800"
-                  style={{ height: `${(year.count / max) * 85}%` }}
-                />
-              </span>
-              <span className="block border-t-2 border-indigo-950 pt-1.5 text-center text-xs sm:text-sm text-gray-700 group-hover:text-indigo-800 group-hover:underline">
-                {year.label}
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ol>
-    </section>
+    <ChartCard title="Students over time" note={note}>
+      <GrowthChart points={points} unit="students" />
+      <details className="mt-3 text-sm text-muted">
+        <summary className="w-fit cursor-pointer font-semibold text-accent-text">Show as a table</summary>
+        <div className="mt-2 max-h-56 overflow-y-auto">
+          <table className="w-full max-w-sm text-left tabular-nums">
+            <thead><tr className="border-b"><th className="py-1.5 font-semibold">Day</th><th className="py-1.5 text-right font-semibold">Students</th><th className="py-1.5 text-right font-semibold">Courses</th></tr></thead>
+            <tbody>
+              {[...history].reverse().map((h) => (
+                <tr key={h.day} className="border-b text-ink">
+                  <td className="py-1.5">{new Date(`${h.day}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                  <td className="py-1.5 text-right">{h.students.toLocaleString()}</td>
+                  <td className="py-1.5 text-right">{h.courses.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </ChartCard>
   );
 }
 
 function Programmes({ title, programmes, emptyNames }) {
-  const max = Math.max(1, ...programmes.map((p) => p.count));
   return (
-    <section aria-labelledby="programmes-title" className="rounded-xl border border-gray-200 bg-white p-4 sm:p-6">
-      <h3 id="programmes-title" className="text-lg font-bold text-gray-900">{title}</h3>
+    <ChartCard title={title} note="Select a programme to see its courses.">
       {programmes.length > 0 ? (
-        <ul className="mt-3 divide-y divide-gray-100">
-          {programmes.map((p) => (
-            <li key={p.id}>
-              <Link to={gradeLink(p.id)} className="flex items-center gap-4 py-2.5 text-sm hover:text-indigo-800">
-                <span className="w-1/2 sm:w-1/3 truncate font-semibold" title={p.name}>{p.name}</span>
-                <span className="flex-1" aria-hidden="true">
-                  <span className="block h-2 rounded-sm bg-indigo-600" style={{ width: `${(p.count / max) * 100}%`, minWidth: 2 }} />
-                </span>
-                <span className="w-24 text-right tabular-nums text-gray-700">{countStudents(p.count)}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <BarList items={programmes.map((p) => ({ key: p.id, label: p.name, value: p.count, to: gradeLink(p.id) }))} />
       ) : (
-        <p className="mt-2 text-sm text-gray-600">Nobody is enrolled here yet.</p>
+        <p className="text-sm text-muted">Nobody is enrolled here yet.</p>
       )}
       {emptyNames.length > 0 && (
-        <details className="mt-4 text-sm text-gray-600">
-          <summary className="cursor-pointer w-fit font-semibold text-indigo-700 hover:text-indigo-900">
-            {emptyNames.length} without students
-          </summary>
+        <details className="mt-4 text-sm text-muted">
+          <summary className="w-fit cursor-pointer font-semibold text-accent-text">{emptyNames.length} without students</summary>
           <p className="mt-2 max-w-prose">{emptyNames.join(', ')}</p>
         </details>
       )}
-    </section>
+    </ChartCard>
   );
 }
 
@@ -104,24 +88,30 @@ const AdminDashboard = () => {
   const years = withStudents.map((l) => ({ ...l, ...schoolYear(l.name) })).filter((l) => l.label);
   const programmes = withStudents.filter((l) => !schoolYear(l.name)).sort((a, b) => b.count - a.count);
   const emptyNames = levels.filter((l) => l.count === 0).map((l) => l.name);
+  const largest = metrics?.largest_courses || [];
+  const sizes = (metrics?.course_sizes || []).map((s) => {
+    const label = s.max === null ? `${s.min}+` : `${s.min}–${s.max}`;
+    return { key: s.min, label, name: `${label} students`, value: s.courses };
+  });
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900">{lmsName}</h2>
-          <p className="mt-1 min-h-[1.5rem] text-gray-600" role="status">{status}</p>
-        </div>
-        <button
-          type="button"
-          onClick={sync}
-          disabled={syncing || !metrics}
-          className="inline-flex w-fit items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-semibold text-gray-800 hover:border-indigo-600 hover:text-indigo-800 disabled:opacity-60 disabled:pointer-events-none"
-        >
-          <RefreshCw size={16} className={syncing ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
-          {syncing ? 'Updating' : 'Update now'}
-        </button>
-      </div>
+      <WelcomeBanner
+        title={lmsName}
+        action={
+          <button
+            type="button"
+            onClick={sync}
+            disabled={syncing || !metrics}
+            className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-night hover:bg-indigo-100 focus-visible:outline-white disabled:pointer-events-none disabled:opacity-70"
+          >
+            <RefreshCw size={16} className={syncing ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+            {syncing ? 'Updating' : 'Update now'}
+          </button>
+        }
+      >
+        <p className="min-h-[1.5rem]" role="status">{status}</p>
+      </WelcomeBanner>
 
       {loadFailed && (
         <InlineStateMessage type="error">
@@ -145,21 +135,44 @@ const AdminDashboard = () => {
 
       {syncedAt ? (
         <>
-          <dl className="grid grid-cols-2 gap-x-6 border-y border-gray-300 sm:grid-cols-4 sm:gap-x-0 sm:divide-x sm:divide-gray-200">
-            <Figure label="Students" value={metrics.total_students} note="Each counted once" />
-            <Figure label="Courses" value={metrics.total_courses} />
-            <Figure label="Courses without students" value={metrics.empty_courses} />
-            <Figure label="Grade levels in use" value={withStudents.length} note={`of ${metrics.total_categories}`} />
+          <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <StatTile icon={Users} label="Students" value={metrics.total_students} note="Each counted once" />
+            <StatTile icon={BookOpen} label="Courses" value={metrics.total_courses} />
+            <StatTile icon={BookX} label="Courses without students" value={metrics.empty_courses} />
+            <StatTile icon={Layers} label="Grade levels in use" value={withStudents.length} note={`of ${metrics.total_categories}`} />
           </dl>
-          {years.length > 0 && <SchoolYears years={years} />}
+          {years.length > 0 && (
+            <ChartCard title="Students in each grade" note="Select a grade to see its courses.">
+              <ColumnChart unit="students" items={years.map((y) => ({ key: y.id, label: y.label, name: y.name, value: y.count, to: gradeLink(y.id) }))} />
+            </ChartCard>
+          )}
+          {metrics.history && <Growth history={metrics.history} />}
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            {largest.length > 0 && (
+              <ChartCard title="Largest courses" note="Students enrolled. Select a course to see its grades.">
+                <BarList
+                  labelWidth="w-1/2"
+                  items={largest.map((c) => ({ key: c.id, label: c.name, value: c.student_count, to: `${gradeLink(c.category_id)}&course=${c.id}` }))}
+                />
+              </ChartCard>
+            )}
+            {sizes.length > 0 && (
+              <ChartCard title="Course sizes" note="Number of courses by how many students they have.">
+                <ColumnChart unit="courses" items={sizes} />
+              </ChartCard>
+            )}
+          </div>
           <Programmes title={years.length > 0 ? 'Other programmes' : 'Students in each programme'} programmes={programmes} emptyNames={emptyNames} />
         </>
-      ) : (
-        syncing && (
+      ) : syncing ? (
+        <>
           <InlineStateMessage>
             This is the first update, so there are no numbers to show yet. They will appear here when it finishes.
           </InlineStateMessage>
-        )
+          <DashboardSkeleton label="" />
+        </>
+      ) : (
+        !metrics && !loadFailed && <DashboardSkeleton label="Loading the dashboard…" />
       )}
     </div>
   );
